@@ -10,7 +10,7 @@ declare global {
 }
 
 const GOOGLE_CLIENT_ID =
-  "963877981586-po6b2ejbc7nm1ki6rnot8nek1tntfhtq.apps.googleusercontent.com";
+  "963877981586-g5n030jlfrd5o7cbdgcle3n3nu9j7vhs.apps.googleusercontent.com";
 
 function parseJwt(token: string) {
   try {
