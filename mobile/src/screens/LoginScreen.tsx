@@ -28,7 +28,7 @@ import { UserProfile } from "../types";
 WebBrowser.maybeCompleteAuthSession();
 
 interface Props {
-  onLoginSuccess: (profile: UserProfile) => void;
+  onLoginSuccess: (profile: UserProfile) => void | Promise<void>;
 }
 
 export default function LoginScreen({ onLoginSuccess }: Props) {
@@ -68,7 +68,7 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
         status: "online",
       });
 
-      onLoginSuccess({
+      await onLoginSuccess({
         username: cleanUsername,
         name: displayName,
         email: cleanEmail,

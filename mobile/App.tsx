@@ -297,8 +297,8 @@ export default function App() {
   }, [searchQuery, profile?.username]);
 
   const handleLoginSuccess = async (newProfile: UserProfile) => {
-    setProfile(newProfile);
     await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(newProfile));
+    setProfile(newProfile);
   };
 
   const handleLogout = async () => {

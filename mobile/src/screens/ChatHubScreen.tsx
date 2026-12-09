@@ -22,6 +22,7 @@ import {
   PhoneOutgoing,
   Search,
   Settings,
+  User,
   UserPlus,
   Users,
   Video,
@@ -35,7 +36,7 @@ import {
   UserProfile,
 } from "../types";
 
-type HubTab = "chats" | "requests" | "calls" | "search";
+type HubTab = "chats" | "requests" | "calls" | "search" | "profile";
 
 interface Props {
   profile: UserProfile;
@@ -102,7 +103,7 @@ export default function ChatHubScreen({
     <View style={styles.root}>
       {/* Top Header */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={onOpenProfileEdit} style={styles.profileRow}>
+        <View style={styles.profileRow}>
           <Image source={{ uri: profile.avatar }} style={styles.myAvatar} />
           <View>
             <View style={styles.nameRow}>
@@ -118,71 +119,7 @@ export default function ChatHubScreen({
               @{profile.username} • {profile.mood || "In love 🥰"}
             </Text>
           </View>
-        </TouchableOpacity>
-
-        <View style={styles.headerActions}>
-          <TouchableOpacity onPress={onOpenProfileEdit} style={styles.iconBtn}>
-            <Settings size={18} color="#E4E4E7" />
-          </TouchableOpacity>
-          <TouchableOpacity onPress={onLogout} style={styles.iconBtn}>
-            <LogOut size={18} color="#FB7185" />
-          </TouchableOpacity>
         </View>
-      </View>
-
-      {/* 4-Tab Bar matching Web */}
-      <View style={styles.tabBar}>
-        <TouchableOpacity
-          onPress={() => setActiveTab("chats")}
-          style={[styles.tab, activeTab === "chats" && styles.tabActive]}
-        >
-          <MessageCircle
-            size={16}
-            color={activeTab === "chats" ? USLY_COLORS.pink : "#A1A1AA"}
-          />
-          <Text style={[styles.tabText, activeTab === "chats" && styles.tabTextActive]}>
-            Chats
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={() => setActiveTab("requests")}
-          style={[styles.tab, activeTab === "requests" && styles.tabActive]}
-        >
-          <Users
-            size={16}
-            color={activeTab === "requests" ? USLY_COLORS.pink : "#A1A1AA"}
-          />
-          <Text style={[styles.tabText, activeTab === "requests" && styles.tabTextActive]}>
-            Requests{requests.length > 0 ? ` (${requests.length})` : ""}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={() => setActiveTab("calls")}
-          style={[styles.tab, activeTab === "calls" && styles.tabActive]}
-        >
-          <Phone
-            size={16}
-            color={activeTab === "calls" ? USLY_COLORS.pink : "#A1A1AA"}
-          />
-          <Text style={[styles.tabText, activeTab === "calls" && styles.tabTextActive]}>
-            Calls
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          onPress={() => setActiveTab("search")}
-          style={[styles.tab, activeTab === "search" && styles.tabActive]}
-        >
-          <Search
-            size={16}
-            color={activeTab === "search" ? USLY_COLORS.pink : "#A1A1AA"}
-          />
-          <Text style={[styles.tabText, activeTab === "search" && styles.tabTextActive]}>
-            Search
-          </Text>
-        </TouchableOpacity>
       </View>
 
       {/* Tab Content */}
@@ -404,6 +341,87 @@ export default function ChatHubScreen({
           />
         </View>
       )}
+
+      {activeTab === "profile" && (
+        <View style={styles.profileContent}>
+          <Image source={{ uri: profile.avatar }} style={styles.profileAvatar} />
+          <Text style={styles.profileName}>{profile.name}</Text>
+          <Text style={styles.profileUsername}>@{profile.username}</Text>
+          {!!profile.email && <Text style={styles.profileEmail}>{profile.email}</Text>}
+          <Text style={styles.profileMood}>{profile.mood || "In love 🥰"}</Text>
+          <TouchableOpacity onPress={onOpenProfileEdit} style={styles.profileAction}>
+            <Settings size={18} color="#FFFFFF" />
+            <Text style={styles.profileActionText}>Edit profile</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onLogout} style={styles.profileLogout}>
+            <LogOut size={18} color="#FB7185" />
+            <Text style={styles.profileLogoutText}>Log out</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      <View style={styles.tabBar}>
+        <TouchableOpacity
+          onPress={() => setActiveTab("chats")}
+          style={[styles.tab, activeTab === "chats" && styles.tabActive]}
+        >
+          <MessageCircle
+            size={18}
+            color={activeTab === "chats" ? USLY_COLORS.pink : "#A1A1AA"}
+          />
+          <Text style={[styles.tabText, activeTab === "chats" && styles.tabTextActive]}>
+            Chats
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setActiveTab("requests")}
+          style={[styles.tab, activeTab === "requests" && styles.tabActive]}
+        >
+          <Users
+            size={18}
+            color={activeTab === "requests" ? USLY_COLORS.pink : "#A1A1AA"}
+          />
+          <Text style={[styles.tabText, activeTab === "requests" && styles.tabTextActive]}>
+            Requests{requests.length > 0 ? ` (${requests.length})` : ""}
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setActiveTab("calls")}
+          style={[styles.tab, activeTab === "calls" && styles.tabActive]}
+        >
+          <Phone
+            size={18}
+            color={activeTab === "calls" ? USLY_COLORS.pink : "#A1A1AA"}
+          />
+          <Text style={[styles.tabText, activeTab === "calls" && styles.tabTextActive]}>
+            Calls
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setActiveTab("search")}
+          style={[styles.tab, activeTab === "search" && styles.tabActive]}
+        >
+          <Search
+            size={18}
+            color={activeTab === "search" ? USLY_COLORS.pink : "#A1A1AA"}
+          />
+          <Text style={[styles.tabText, activeTab === "search" && styles.tabTextActive]}>
+            Search
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={() => setActiveTab("profile")}
+          style={[styles.tab, activeTab === "profile" && styles.tabActive]}
+        >
+          <User
+            size={18}
+            color={activeTab === "profile" ? USLY_COLORS.pink : "#A1A1AA"}
+          />
+          <Text style={[styles.tabText, activeTab === "profile" && styles.tabTextActive]}>
+            Profile
+          </Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 }
@@ -413,6 +431,7 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: USLY_COLORS.dark,
     paddingTop: 46,
+    paddingBottom: 12,
   },
   header: {
     flexDirection: "row",
@@ -455,10 +474,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 2,
   },
-  headerActions: {
-    flexDirection: "row",
-    gap: 8,
-  },
   iconBtn: {
     width: 38,
     height: 38,
@@ -471,33 +486,102 @@ const styles = StyleSheet.create({
   },
   tabBar: {
     flexDirection: "row",
-    marginHorizontal: 14,
-    marginBottom: 10,
+    marginHorizontal: 12,
+    marginTop: 8,
     backgroundColor: USLY_COLORS.card,
     borderRadius: 18,
-    padding: 4,
+    padding: 5,
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.08)",
   },
   tab: {
     flex: 1,
-    flexDirection: "row",
+    flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: 5,
-    paddingVertical: 10,
-    borderRadius: 14,
+    gap: 4,
+    paddingVertical: 7,
+    borderRadius: 13,
   },
   tabActive: {
     backgroundColor: USLY_COLORS.surface,
   },
   tabText: {
     color: "#A1A1AA",
-    fontSize: 12,
+    fontSize: 10,
     fontWeight: "700",
+    textAlign: "center",
   },
   tabTextActive: {
     color: "#FFFFFF",
+  },
+  profileContent: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  profileAvatar: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: 3,
+    borderColor: USLY_COLORS.pink,
+    backgroundColor: USLY_COLORS.surface,
+    marginBottom: 16,
+  },
+  profileName: {
+    color: "#FFFFFF",
+    fontSize: 22,
+    fontWeight: "800",
+  },
+  profileUsername: {
+    color: USLY_COLORS.pink,
+    fontSize: 14,
+    marginTop: 4,
+  },
+  profileEmail: {
+    color: "#A1A1AA",
+    fontSize: 13,
+    marginTop: 8,
+  },
+  profileMood: {
+    color: "#D4D4D8",
+    fontSize: 14,
+    marginTop: 8,
+  },
+  profileAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    width: "100%",
+    backgroundColor: USLY_COLORS.surface,
+    borderRadius: 14,
+    paddingVertical: 13,
+    marginTop: 28,
+  },
+  profileActionText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  profileLogout: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    width: "100%",
+    borderRadius: 14,
+    paddingVertical: 13,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: "rgba(251, 113, 133, 0.35)",
+  },
+  profileLogoutText: {
+    color: "#FB7185",
+    fontSize: 14,
+    fontWeight: "700",
   },
   listContent: {
     paddingHorizontal: 14,
