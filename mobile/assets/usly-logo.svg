@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#24103B"/>
+      <stop offset="1" stop-color="#090410"/>
+    </linearGradient>
+    <linearGradient id="heart" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FF7895"/>
+      <stop offset="0.48" stop-color="#FF4B72"/>
+      <stop offset="1" stop-color="#9333EA"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="26"/>
+      <feOffset dy="18"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.18 0 0 0 0 0.02 0 0 0 0 0.3 0 0 0 0.48 0"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#background)"/>
+  <circle cx="512" cy="470" r="390" fill="#FF4B72" opacity="0.08"/>
+  <path d="M512 820 C470 785 224 610 224 420 C224 290 332 220 432 220 C470 220 500 238 512 264 C524 238 554 220 592 220 C692 220 800 290 800 420 C800 610 554 785 512 820Z" fill="url(#heart)" filter="url(#shadow)"/>
+  <path d="M355 352 C375 300 422 274 466 278" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-width="18" opacity="0.3"/>
+  <circle cx="432" cy="500" r="20" fill="#FFFFFF"/>
+  <circle cx="512" cy="500" r="20" fill="#FFFFFF"/>
+  <circle cx="592" cy="500" r="20" fill="#FFFFFF"/>
+  <path d="M784 176 L802 220 L846 238 L802 256 L784 300 L766 256 L722 238 L766 220Z" fill="#FFFFFF" opacity="0.96"/>
+</svg>

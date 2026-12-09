@@ -2,6 +2,7 @@ import { NextResponse, NextRequest } from "next/server";
 import { connectToDatabase } from "@/lib/db";
 import { Message } from "@/lib/models/Message";
 import { signalingStore } from "@/lib/signalingStore";
+import { sendMobilePush } from "@/lib/pushNotifications";
 
 export const dynamic = "force-dynamic";
 
@@ -145,6 +146,32 @@ export async function POST(req: NextRequest) {
 
     // ── STEP 2: Store in-memory for real-time SSE broadcast ──
     signalingStore.addMessage(newMessage as any);
+
+    // ── STEP 3: Dispatch mobile push notification (non-blocking) ──
+    const pushBody =
+      type === "voice"
+        ? "🎤 Sent you a voice message"
+        : type === "image"
+        ? "📷 Sent you a photo"
+        : type === "sticker"
+        ? `✨ Sent a sticker: ${content}`
+        : content.slice(0, 140);
+
+    void sendMobilePush({
+      toUsername: rUname,
+      title: `💬 ${senderName || sUname}`,
+      body: pushBody,
+      channelId: "messages",
+      priority: "high",
+      data: {
+        kind: "message",
+        senderUsername: sUname,
+        senderName: senderName || sUname,
+        senderAvatar: newMessage.senderAvatar,
+        messageId: newMessage.id,
+        type: type || "text",
+      },
+    });
 
     return NextResponse.json({ success: true, message: newMessage });
   } catch (error: any) {

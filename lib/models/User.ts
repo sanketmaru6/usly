@@ -10,6 +10,7 @@ export interface IUser extends Document {
   coupleCode?: string; // 6-char code for pairing
   status: "online" | "offline" | "busy" | "in_call";
   mood: string; // e.g. "Missing you ❤️", "Thinking about you 🥰"
+  pushToken?: string; // Expo push notification token for mobile
   lastSeen: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -26,6 +27,7 @@ const UserSchema = new Schema<IUser>(
     coupleCode: { type: String, sparse: true, index: true },
     status: { type: String, enum: ["online", "offline", "busy", "in_call"], default: "online" },
     mood: { type: String, default: "In love 🥰" },
+    pushToken: { type: String, default: "" },
     lastSeen: { type: Date, default: Date.now },
   },
   { timestamps: true }

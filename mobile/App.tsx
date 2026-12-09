@@ -1,0 +1,525 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, AppStateStatus, StatusBar, View } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Notifications from "expo-notifications";
+import { loadApiBaseUrl, USLY_COLORS } from "./src/constants/config";
+import { DEFAULT_THEME_ID } from "./src/constants/themes";
+import { PingOption } from "./src/constants/lovePings";
+import { subscribeToUserStream, uslyApi } from "./src/services/api";
+import { mobileNotifications } from "./src/services/notifications";
+import {
+  CallHistoryItem,
+  CallSignalData,
+  ChatThemeId,
+  IncomingRequest,
+  MessageItem,
+  ToastNotification,
+  UserContact,
+  UserProfile,
+} from "./src/types";
+import LoginScreen from "./src/screens/LoginScreen";
+import ChatHubScreen from "./src/screens/ChatHubScreen";
+import ChatRoomScreen from "./src/screens/ChatRoomScreen";
+import CallModal from "./src/components/CallModal";
+import IncomingCallModal from "./src/components/IncomingCallModal";
+import NotificationToast from "./src/components/NotificationToast";
+import ThemePickerModal from "./src/components/ThemePickerModal";
+import PingPickerModal from "./src/components/PingPickerModal";
+import ProfileEditModal from "./src/components/ProfileEditModal";
+
+const PROFILE_KEY = "usly_mobile_profile";
+const THEME_KEY = "usly_mobile_theme";
+
+export default function App() {
+  const [ready, setReady] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [themeId, setThemeId] = useState<ChatThemeId>(DEFAULT_THEME_ID);
+  const [streamConnected, setStreamConnected] = useState(false);
+
+  const [conversations, setConversations] = useState<UserContact[]>([]);
+  const [requests, setRequests] = useState<IncomingRequest[]>([]);
+  const [callHistory, setCallHistory] = useState<CallHistoryItem[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<UserContact[]>([]);
+
+  const [activePartner, setActivePartner] = useState<UserContact | null>(null);
+  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [heartTrigger, setHeartTrigger] = useState(0);
+
+  const [toast, setToast] = useState<ToastNotification | null>(null);
+  const [themePickerOpen, setThemePickerOpen] = useState(false);
+  const [pingPickerOpen, setPingPickerOpen] = useState(false);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+
+  const [incomingCall, setIncomingCall] = useState<CallSignalData | null>(null);
+  const [activeCall, setActiveCall] = useState<{
+    isCaller: boolean;
+    type: "audio" | "video";
+    partner: { username: string; name: string; avatar: string };
+    initialCall?: CallSignalData | null;
+  } | null>(null);
+  const [latestCallSignal, setLatestCallSignal] = useState<CallSignalData | null>(null);
+  const [latestCallReaction, setLatestCallReaction] = useState<{
+    callId: string;
+    emoji: string;
+    ts: number;
+  } | null>(null);
+
+  const appStateRef = useRef<string>(AppState.currentState || "active");
+  const activePartnerRef = useRef<UserContact | null>(null);
+  activePartnerRef.current = activePartner;
+
+  // Bootstrap persisted profile, theme, and API base URL
+  useEffect(() => {
+    (async () => {
+      await loadApiBaseUrl();
+      const [savedProfile, savedTheme] = await Promise.all([
+        AsyncStorage.getItem(PROFILE_KEY),
+        AsyncStorage.getItem(THEME_KEY),
+      ]);
+      if (savedProfile) {
+        try {
+          setProfile(JSON.parse(savedProfile));
+        } catch {}
+      }
+      if (savedTheme === "sunset" || savedTheme === "cyber" || savedTheme === "rose") {
+        setThemeId(savedTheme);
+      }
+      setReady(true);
+    })();
+  }, []);
+
+  // Track foreground vs background
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (next) => {
+      appStateRef.current = next;
+    });
+    return () => sub.remove();
+  }, []);
+
+  const refreshHubData = useCallback(async () => {
+    if (!profile?.username) return;
+    const [convRes, reqRes, histRes] = await Promise.all([
+      uslyApi.getConversations(profile.username).catch(() => ({ conversations: [] })),
+      uslyApi.getRequests(profile.username).catch(() => ({ incoming: [] })),
+      uslyApi.getCallHistory(profile.username).catch(() => ({ history: [] })),
+    ]);
+    setConversations(convRes.conversations || []);
+    setRequests(reqRes.incoming || []);
+    setCallHistory(histRes.history || []);
+  }, [profile?.username]);
+
+  const loadMessages = useCallback(
+    async (partnerUsername: string) => {
+      if (!profile?.username) return;
+      const res = await uslyApi
+        .getMessages(profile.username, partnerUsername)
+        .catch(() => ({ messages: [] }));
+      setMessages(res.messages || []);
+    },
+    [profile?.username]
+  );
+
+  // Register push notifications + listen for notification taps / Answer & Decline actions
+  useEffect(() => {
+    if (!profile?.username) return;
+    mobileNotifications.initialize(profile.username);
+
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data: any = response.notification.request.content.data || {};
+      const actionId = response.actionIdentifier;
+
+      if (data.kind === "incoming_call" && data.callId) {
+        mobileNotifications.stopIncomingCallAlert();
+        if (actionId === "DECLINE_CALL") {
+          uslyApi.sendCallSignal({ action: "decline", callId: data.callId }).catch(() => {});
+          setIncomingCall(null);
+          return;
+        }
+        // Default tap or ANSWER_CALL
+        setIncomingCall(null);
+        setActiveCall({
+          isCaller: false,
+          type: data.type || "video",
+          partner: {
+            username: data.callerUsername,
+            name: data.callerName || data.callerUsername,
+            avatar:
+              data.callerAvatar ||
+              `https://api.dicebear.com/7.x/big-ears/png?seed=${data.callerUsername}`,
+          },
+          initialCall: {
+            callId: data.callId,
+            callerName: data.callerName || data.callerUsername,
+            callerUsername: data.callerUsername,
+            callerAvatar: data.callerAvatar,
+            receiverUsername: profile.username,
+            type: data.type || "video",
+            status: "ringing",
+          },
+        });
+      } else if (data.kind === "message" && data.senderUsername) {
+        const contact: UserContact = {
+          username: data.senderUsername,
+          name: data.senderName || data.senderUsername,
+          avatar:
+            data.senderAvatar ||
+            `https://api.dicebear.com/7.x/big-ears/png?seed=${data.senderUsername}`,
+          status: "online",
+        };
+        setActivePartner(contact);
+        loadMessages(contact.username);
+      }
+    });
+
+    return () => sub.remove();
+  }, [profile?.username, loadMessages]);
+
+  // Initial load + SSE real-time stream
+  useEffect(() => {
+    if (!profile?.username) return;
+    refreshHubData();
+
+    const unsub = subscribeToUserStream(
+      profile.username,
+      (evt) => {
+        if (evt.type === "new_message" && evt.message) {
+          const msg = evt.message as MessageItem;
+          const partnerUname =
+            msg.senderUsername.toLowerCase() === profile.username.toLowerCase()
+              ? msg.receiverUsername.toLowerCase()
+              : msg.senderUsername.toLowerCase();
+
+          if (activePartnerRef.current?.username.toLowerCase() === partnerUname) {
+            setMessages((prev) =>
+              prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+            );
+          }
+
+          if (msg.senderUsername.toLowerCase() !== profile.username.toLowerCase()) {
+            const isBg = appStateRef.current !== "active";
+            mobileNotifications.notifyMessage(
+              msg.senderName,
+              msg.senderUsername,
+              msg.content,
+              msg.type,
+              isBg
+            );
+
+            if (msg.type === "love_ping") {
+              setHeartTrigger((t) => t + 1);
+            }
+
+            if (
+              !isBg &&
+              activePartnerRef.current?.username.toLowerCase() !==
+                msg.senderUsername.toLowerCase()
+            ) {
+              setToast({
+                id: msg.id,
+                senderName: msg.senderName,
+                senderUsername: msg.senderUsername,
+                senderAvatar:
+                  msg.senderAvatar ||
+                  `https://api.dicebear.com/7.x/big-ears/png?seed=${msg.senderUsername}`,
+                content: msg.content,
+                type: msg.type === "question" ? "text" : msg.type,
+                timestamp: Date.now(),
+              });
+            }
+          }
+          refreshHubData();
+        } else if (evt.type === "message_reaction") {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== evt.messageId) return m;
+              const nextReactions = [...(m.reactions || [])];
+              const idx = nextReactions.findIndex((r) => r.user === evt.user);
+              if (idx > -1) {
+                if (nextReactions[idx].emoji === evt.emoji) nextReactions.splice(idx, 1);
+                else nextReactions[idx].emoji = evt.emoji;
+              } else {
+                nextReactions.push({ user: evt.user, emoji: evt.emoji });
+              }
+              return { ...m, reactions: nextReactions };
+            })
+          );
+        } else if (evt.type === "new_request" || evt.type === "request_accepted") {
+          refreshHubData();
+        } else if (evt.type === "call_signal" && evt.call) {
+          const call = evt.call as CallSignalData;
+          setLatestCallSignal(call);
+
+          if (
+            call.status === "ringing" &&
+            call.receiverUsername?.toLowerCase() === profile.username.toLowerCase()
+          ) {
+            setIncomingCall(call);
+            mobileNotifications.startIncomingCallAlert(
+              call.callId,
+              call.callerName,
+              call.callerUsername,
+              call.type
+            );
+          } else if (
+            call.status === "ended" ||
+            call.status === "declined" ||
+            call.status === "missed"
+          ) {
+            setIncomingCall((curr) => (curr?.callId === call.callId ? null : curr));
+            mobileNotifications.stopIncomingCallAlert();
+            refreshHubData();
+          }
+        } else if (evt.type === "call_reaction") {
+          setLatestCallReaction({
+            callId: evt.callId,
+            emoji: evt.emoji,
+            ts: Date.now(),
+          });
+        }
+      },
+      setStreamConnected
+    );
+
+    return () => unsub();
+  }, [profile?.username, refreshHubData]);
+
+  // Search users live
+  useEffect(() => {
+    if (!profile?.username) return;
+    const t = setTimeout(async () => {
+      const res = await uslyApi
+        .searchUsers(searchQuery, profile.username)
+        .catch(() => ({ users: [] }));
+      setSearchResults(res.users || []);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchQuery, profile?.username]);
+
+  const handleLoginSuccess = async (newProfile: UserProfile) => {
+    setProfile(newProfile);
+    await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(newProfile));
+  };
+
+  const handleLogout = async () => {
+    await AsyncStorage.removeItem(PROFILE_KEY);
+    setProfile(null);
+    setActivePartner(null);
+  };
+
+  const handleSaveProfile = async (updated: UserProfile) => {
+    setProfile(updated);
+    await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(updated));
+    await uslyApi.upsertProfile(updated).catch(() => {});
+  };
+
+  const handleSelectTheme = async (id: ChatThemeId) => {
+    setThemeId(id);
+    await AsyncStorage.setItem(THEME_KEY, id);
+  };
+
+  const handleOpenChat = async (contact: UserContact) => {
+    setActivePartner(contact);
+    await loadMessages(contact.username);
+  };
+
+  const handleSendMessage = async (
+    type: MessageItem["type"],
+    content: string,
+    audioDuration?: number
+  ) => {
+    if (!profile || !activePartner) return;
+    if (type === "love_ping") {
+      setHeartTrigger((t) => t + 1);
+      mobileNotifications.triggerLoveHaptic();
+    }
+
+    const res = await uslyApi.sendMessage({
+      senderUsername: profile.username,
+      senderName: profile.name,
+      senderAvatar: profile.avatar,
+      receiverUsername: activePartner.username,
+      type,
+      content,
+      audioDuration,
+    });
+    if (res.message) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+      );
+    }
+  };
+
+  const handleReactMessage = async (messageId: string, emoji: string) => {
+    if (!profile) return;
+    await uslyApi.reactToMessage(messageId, profile.username, emoji).catch(() => {});
+  };
+
+  const handleSendPing = async (ping: PingOption) => {
+    await handleSendMessage("love_ping", ping.messageContent);
+  };
+
+  const handleStartCall = (contact: UserContact, type: "audio" | "video") => {
+    setActiveCall({
+      isCaller: true,
+      type,
+      partner: {
+        username: contact.username,
+        name: contact.name,
+        avatar: contact.avatar,
+      },
+    });
+  };
+
+  const handleAcceptIncomingCall = (call: CallSignalData) => {
+    mobileNotifications.stopIncomingCallAlert();
+    setIncomingCall(null);
+    setActiveCall({
+      isCaller: false,
+      type: call.type,
+      partner: {
+        username: call.callerUsername,
+        name: call.callerName,
+        avatar:
+          call.callerAvatar ||
+          `https://api.dicebear.com/7.x/big-ears/png?seed=${call.callerUsername}`,
+      },
+      initialCall: call,
+    });
+  };
+
+  const handleDeclineIncomingCall = (call: CallSignalData) => {
+    mobileNotifications.stopIncomingCallAlert();
+    setIncomingCall(null);
+    uslyApi.sendCallSignal({ action: "decline", callId: call.callId }).catch(() => {});
+  };
+
+  if (!ready) {
+    return <View style={{ flex: 1, backgroundColor: USLY_COLORS.dark }} />;
+  }
+
+  return (
+    <View style={{ flex: 1, backgroundColor: USLY_COLORS.dark }}>
+      <StatusBar barStyle="light-content" />
+
+      {!profile ? (
+        <LoginScreen onLoginSuccess={handleLoginSuccess} />
+      ) : activePartner ? (
+        <ChatRoomScreen
+          profile={profile}
+          partner={activePartner}
+          messages={messages}
+          themeId={themeId}
+          heartTrigger={heartTrigger}
+          onBack={() => setActivePartner(null)}
+          onOpenThemePicker={() => setThemePickerOpen(true)}
+          onOpenPingPicker={() => setPingPickerOpen(true)}
+          onStartCall={(type) => handleStartCall(activePartner, type)}
+          onSendMessage={handleSendMessage}
+          onReactMessage={handleReactMessage}
+        />
+      ) : (
+        <ChatHubScreen
+          profile={profile}
+          streamConnected={streamConnected}
+          conversations={conversations}
+          requests={requests}
+          callHistory={callHistory}
+          searchResults={searchResults}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onOpenChat={handleOpenChat}
+          onStartCall={handleStartCall}
+          onAcceptRequest={async (req) => {
+            await uslyApi.respondFriendRequest({
+              action: "accept",
+              requestId: req.id,
+              senderUsername: req.senderUsername,
+              receiverUsername: profile.username,
+            });
+            refreshHubData();
+          }}
+          onDeclineRequest={async (req) => {
+            await uslyApi.respondFriendRequest({
+              action: "decline",
+              requestId: req.id,
+              senderUsername: req.senderUsername,
+              receiverUsername: profile.username,
+            });
+            refreshHubData();
+          }}
+          onSendRequest={async (target) => {
+            await uslyApi.sendFriendRequest({
+              senderUsername: profile.username,
+              senderName: profile.name,
+              senderAvatar: profile.avatar,
+              receiverUsername: target.username,
+            });
+          }}
+          onRefresh={refreshHubData}
+          onOpenProfileEdit={() => setProfileEditOpen(true)}
+          onLogout={handleLogout}
+        />
+      )}
+
+      <NotificationToast
+        toast={toast}
+        onDismiss={() => setToast(null)}
+        onPress={(t) => {
+          setToast(null);
+          handleOpenChat({
+            username: t.senderUsername,
+            name: t.senderName,
+            avatar: t.senderAvatar,
+            status: "online",
+          });
+        }}
+      />
+
+      <ThemePickerModal
+        visible={themePickerOpen}
+        currentThemeId={themeId}
+        onSelect={handleSelectTheme}
+        onClose={() => setThemePickerOpen(false)}
+      />
+
+      <PingPickerModal
+        visible={pingPickerOpen}
+        onSelect={handleSendPing}
+        onClose={() => setPingPickerOpen(false)}
+      />
+
+      {profile && (
+        <ProfileEditModal
+          visible={profileEditOpen}
+          profile={profile}
+          onSave={handleSaveProfile}
+          onClose={() => setProfileEditOpen(false)}
+        />
+      )}
+
+      <IncomingCallModal
+        incomingCall={incomingCall}
+        onAccept={handleAcceptIncomingCall}
+        onDecline={handleDeclineIncomingCall}
+      />
+
+      {profile && activeCall && (
+        <CallModal
+          visible={!!activeCall}
+          isCaller={activeCall.isCaller}
+          callType={activeCall.type}
+          currentUser={profile}
+          partner={activeCall.partner}
+          initialCall={activeCall.initialCall}
+          latestSignal={latestCallSignal}
+          latestReaction={latestCallReaction}
+          onClose={() => {
+            setActiveCall(null);
+            refreshHubData();
+          }}
+        />
+      )}
+    </View>
+  );
+}

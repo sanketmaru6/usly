@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { signalingStore, signalingEmitter } from "@/lib/signalingStore";
 import { connectToDatabase } from "@/lib/db";
 import { CallSession } from "@/lib/models/CallSession";
+import { sendMobilePush } from "@/lib/pushNotifications";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,24 @@ export async function POST(req: NextRequest) {
 
       // In-memory store
       signalingStore.createCall(newCallData);
+
+      // Dispatch high-priority mobile push notification for incoming call
+      void sendMobilePush({
+        toUsername: receiverU,
+        title: type === "audio" ? "📞 Incoming Voice Call" : "📹 Incoming HD Video Call",
+        body: `${callerName || callerU} (@${callerU}) is calling you on Usly`,
+        channelId: "calls",
+        priority: "high",
+        categoryId: "incoming_call",
+        data: {
+          kind: "incoming_call",
+          callId,
+          callerUsername: callerU,
+          callerName: callerName || callerU,
+          callerAvatar: callerAvatar || "",
+          type: (type as "audio" | "video") || "video",
+        },
+      });
 
       // Save to MongoDB for cross-serverless persistence
       try {

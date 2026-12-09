@@ -1,0 +1,75 @@
+{
+  "expo": {
+    "name": "Usly",
+    "slug": "usly-mobile",
+    "scheme": "usly",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#090410",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "backgroundColor": "#090410"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.usly.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Usly needs camera access for HD 1-on-1 video calls.",
+        "NSMicrophoneUsageDescription": "Usly needs microphone access for voice notes and HD calls.",
+        "UIBackgroundModes": [
+          "audio",
+          "voip",
+          "remote-notification"
+        ]
+      }
+    },
+    "android": {
+      "package": "com.usly.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#090410"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.VIBRATE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#FF4B72"
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Usly to record voice notes and transmit call audio."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Usly to share photos in your private chat."
+        }
+      ],
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "fe69b698-62a2-438b-a31f-25c6be82f07c"
+      }
+    },
+    "owner": "sanket56"
+  }
+}
