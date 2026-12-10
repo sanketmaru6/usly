@@ -21,7 +21,11 @@ export async function savePushToken(username: string, pushToken: string) {
     if (dbRes.isConnected) {
       await User.findOneAndUpdate(
         { username: new RegExp(`^${uname}$`, "i") },
-        { $set: { pushToken } }
+        {
+          $set: { pushToken },
+          $setOnInsert: { username: uname, name: uname },
+        },
+        { upsert: true, setDefaultsOnInsert: true }
       );
     }
   } catch (err) {
@@ -62,6 +66,7 @@ export interface ExpoPushPayload {
   body: string;
   channelId: "calls" | "messages";
   priority?: "default" | "normal" | "high";
+  ttl?: number;
   categoryId?: string;
   data?: Record<string, any>;
 }
@@ -78,24 +83,34 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
       return;
     }
 
-    const response = await fetch("https://exp.host/--/api/v2/push/send", {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Accept-encoding": "gzip, deflate",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        to: token,
-        title: payload.title,
-        body: payload.body,
-        sound: "default",
-        priority: payload.priority || "high",
-        channelId: payload.channelId,
-        categoryId: payload.categoryId,
-        data: payload.data || {},
-      }),
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    let response: Response;
+    try {
+      response = await fetch("https://exp.host/--/api/v2/push/send", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Accept-encoding": "gzip, deflate",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          to: token,
+          title: payload.title,
+          body: payload.body,
+          sound: "default",
+          priority: payload.priority || "high",
+          ttl: payload.ttl ?? (payload.channelId === "calls" ? 60 : 86400),
+          channelId: payload.channelId,
+          categoryId: payload.categoryId,
+          data: payload.data || {},
+        }),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+
     const result = await response.json();
     const tickets = Array.isArray(result?.data) ? result.data : [result?.data];
     const rejectedTicket = tickets.find((ticket: any) => ticket?.status === "error");

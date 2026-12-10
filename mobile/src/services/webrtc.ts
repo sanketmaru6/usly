@@ -1,6 +1,7 @@
 // Safe wrapper around react-native-webrtc & react-native-incall-manager
 // Works in Expo Dev Build / APK with full native WebRTC, AND won't crash in Expo Go.
 import Constants from "expo-constants";
+import { getApiBaseUrl } from "../constants/config";
 
 const isExpoGo = Constants.appOwnership === "expo";
 
@@ -45,11 +46,33 @@ export const ICE_SERVERS = {
   iceCandidatePoolSize: 10,
 };
 
-export function createNativePeerConnection(): any {
+export async function getNativeIceConfiguration(username: string): Promise<any> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(
+      `${getApiBaseUrl()}/api/calls/ice-servers?username=${encodeURIComponent(username)}`,
+      { signal: controller.signal }
+    );
+    if (!response.ok) return ICE_SERVERS;
+    const configuration = await response.json();
+    return Array.isArray(configuration.iceServers) &&
+      configuration.iceServers.length > 0
+      ? { ...ICE_SERVERS, ...configuration }
+      : ICE_SERVERS;
+  } catch (error) {
+    console.warn("Could not load relay configuration; using fallback ICE servers.", error);
+    return ICE_SERVERS;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function createNativePeerConnection(configuration: any = ICE_SERVERS): any {
   if (!webrtcPkg?.RTCPeerConnection) {
     throw new Error("Native WebRTC requires a Development Build or APK (not Expo Go).");
   }
-  return new webrtcPkg.RTCPeerConnection(ICE_SERVERS);
+  return new webrtcPkg.RTCPeerConnection(configuration);
 }
 
 export async function getNativeMediaStream(

@@ -220,7 +220,7 @@ export async function POST(req: NextRequest) {
         rUname
       );
       reqObj.id = saved._id.toString();
-      void sendMobilePush({
+      await sendMobilePush({
         toUsername: rUname,
         title: "💌 New Usly connection request",
         body: `${senderName || sUname} wants to connect with you.`,

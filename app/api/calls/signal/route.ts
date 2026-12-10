@@ -86,12 +86,13 @@ export async function POST(req: NextRequest) {
       );
 
       signalingStore.createCall(newCallData);
-      void sendMobilePush({
+      await sendMobilePush({
         toUsername: receiverU,
         title: type === "audio" ? "📞 Incoming Voice Call" : "📹 Incoming HD Video Call",
         body: `${callerName || callerU} (@${callerU}) is calling you on Usly`,
         channelId: "calls",
         priority: "high",
+        ttl: 60,
         categoryId: "incoming_call",
         data: {
           kind: "incoming_call",

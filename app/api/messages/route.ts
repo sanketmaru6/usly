@@ -3,6 +3,7 @@ import { connectToDatabase, getDatabaseUnavailableMessage } from "@/lib/db";
 import { Message } from "@/lib/models/Message";
 import { signalingEmitter, signalingStore } from "@/lib/signalingStore";
 import { sendMobilePush } from "@/lib/pushNotifications";
+import { getPingOptionFromContent } from "@/lib/lovePings";
 
 export const dynamic = "force-dynamic";
 
@@ -144,7 +145,7 @@ export async function POST(req: NextRequest) {
     // ── STEP 2: Store in-memory for real-time SSE broadcast ──
     signalingStore.addMessage(newMessage as any);
 
-    // ── STEP 3: Dispatch mobile push notification (non-blocking) ──
+    // ── STEP 3: Dispatch mobile push notification before the serverless response ends ──
     const pushBody =
       type === "voice"
         ? "🎤 Sent you a voice message"
@@ -152,9 +153,23 @@ export async function POST(req: NextRequest) {
         ? "📷 Sent you a photo"
         : type === "sticker"
         ? `✨ Sent a sticker: ${content}`
+        : type === "love_ping"
+        ? getPingOptionFromContent(content).previewText
+        : type === "question"
+        ? `❓ ${content.slice(0, 130)}`
         : content.slice(0, 140);
+    const messagePreview =
+      ["text", "question", "love_ping", "sticker"].includes(newMessage.type) &&
+      content.length <= 500
+        ? JSON.stringify({
+            id: newMessage.id,
+            type: newMessage.type,
+            content,
+            createdAt: newMessage.createdAt,
+          })
+        : undefined;
 
-    void sendMobilePush({
+    await sendMobilePush({
       toUsername: rUname,
       title: `💬 ${senderName || sUname}`,
       body: pushBody,
@@ -167,6 +182,7 @@ export async function POST(req: NextRequest) {
         senderAvatar: newMessage.senderAvatar,
         messageId: newMessage.id,
         type: type || "text",
+        ...(messagePreview ? { messagePreview } : {}),
       },
     });
 
