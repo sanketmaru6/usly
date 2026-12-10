@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Alert,
   FlatList,
   Image,
   RefreshControl,
@@ -95,8 +96,23 @@ export default function ChatHubScreen({
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await onRefresh();
-    setRefreshing(false);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const runRequestAction = async (
+    action: () => void | Promise<void>,
+    successMessage?: string
+  ) => {
+    try {
+      await action();
+      if (successMessage) Alert.alert("Usly", successMessage);
+    } catch (error: any) {
+      Alert.alert("Request failed", error?.message || "Please try again.");
+    }
   };
 
   return (
@@ -201,12 +217,16 @@ export default function ChatHubScreen({
                   </View>
                   <View style={styles.reqActions}>
                     <TouchableOpacity
-                      onPress={() => onDeclineRequest(item)}
+                      onPress={() => runRequestAction(() => onDeclineRequest(item))}
                       style={styles.declineBtn}
                     >
                       <X size={16} color="#FB7185" />
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => onAcceptRequest(item)}>
+                    <TouchableOpacity
+                      onPress={() =>
+                        runRequestAction(() => onAcceptRequest(item), "You are connected.")
+                      }
+                    >
                       <LinearGradient colors={USLY_COLORS.loveGradient} style={styles.acceptBtn}>
                         <Check size={16} color="#FFFFFF" />
                       </LinearGradient>
@@ -330,7 +350,11 @@ export default function ChatHubScreen({
                     @{item.username} • {item.mood || "Available"}
                   </Text>
                 </View>
-                <TouchableOpacity onPress={() => onSendRequest(item)}>
+                <TouchableOpacity
+                  onPress={() =>
+                    runRequestAction(() => onSendRequest(item), "Connection request sent.")
+                  }
+                >
                   <LinearGradient colors={USLY_COLORS.loveGradient} style={styles.addBtn}>
                     <UserPlus size={15} color="#FFFFFF" />
                     <Text style={styles.addBtnText}>Connect</Text>

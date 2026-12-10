@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -59,23 +60,31 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
       const cleanUsername = cleanEmail.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "");
       const finalAvatar = avatarUrl || selectedAvatar;
 
-      await uslyApi.upsertProfile({
+      const profile: UserProfile = {
         username: cleanUsername,
         name: displayName,
         email: cleanEmail,
         avatar: finalAvatar,
         mood: "In love 🥰",
         status: "online",
-      });
-
-      await onLoginSuccess({
-        username: cleanUsername,
-        name: displayName,
-        email: cleanEmail,
-        avatar: finalAvatar,
-        mood: "In love 🥰",
-        status: "online",
-      });
+      };
+      await onLoginSuccess(profile);
+      void uslyApi
+        .upsertProfile(profile)
+        .then((result) => {
+          if (result.dbConnected === false) {
+            Alert.alert(
+              "Account not synced",
+              "You are signed in on this device, but chat and requests may not reach other devices until the shared database is available."
+            );
+          }
+        })
+        .catch((syncError: any) => {
+          Alert.alert(
+            "Account sync failed",
+            syncError?.message || "Could not sync your account with the shared server."
+          );
+        });
     } catch (err: any) {
       setError(err?.message || "Could not sign in.");
     } finally {

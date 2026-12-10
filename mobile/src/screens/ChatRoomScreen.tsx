@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import {
+  Alert,
   FlatList,
   Image,
   KeyboardAvoidingView,
@@ -83,12 +84,27 @@ export default function ChatRoomScreen({
   const playerRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
   const listRef = useRef<FlatList>(null);
 
+  const sendMessage = async (
+    type: MessageItem["type"],
+    content: string,
+    audioDuration?: number
+  ) => {
+    try {
+      await onSendMessage(type, content, audioDuration);
+      return true;
+    } catch (error: any) {
+      Alert.alert("Message not sent", error?.message || "Please try again.");
+      return false;
+    }
+  };
+
   const handleSendText = async () => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    setText("");
-    setShowStickers(false);
-    await onSendMessage("text", trimmed);
+    if (await sendMessage("text", trimmed)) {
+      setText("");
+      setShowStickers(false);
+    }
   };
 
   const handlePickImage = async () => {
@@ -103,7 +119,7 @@ export default function ChatRoomScreen({
 
     if (!result.canceled && result.assets[0]?.base64) {
       const mime = result.assets[0].mimeType || "image/jpeg";
-      await onSendMessage("image", `data:${mime};base64,${result.assets[0].base64}`);
+      await sendMessage("image", `data:${mime};base64,${result.assets[0].base64}`);
     }
   };
 
@@ -120,7 +136,7 @@ export default function ChatRoomScreen({
           const reader = new FileReader();
           reader.onloadend = async () => {
             if (typeof reader.result === "string") {
-              await onSendMessage("voice", reader.result, durationSec);
+              await sendMessage("voice", reader.result, durationSec);
             }
           };
           reader.readAsDataURL(blob);
@@ -327,7 +343,7 @@ export default function ChatRoomScreen({
               key={s}
               onPress={() => {
                 setShowStickers(false);
-                onSendMessage("sticker", s);
+                void sendMessage("sticker", s);
               }}
               style={styles.stickerItem}
             >

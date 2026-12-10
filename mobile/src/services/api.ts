@@ -27,7 +27,11 @@ async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
 export const uslyApi = {
   // ── Profile & Users ──
   async upsertProfile(profile: Partial<UserProfile> & { username: string }) {
-    return apiFetch<{ success: boolean; user: UserProfile }>("/api/user/profile", {
+    return apiFetch<{
+      success: boolean;
+      user: UserProfile;
+      dbConnected?: boolean;
+    }>("/api/user/profile", {
       method: "POST",
       body: JSON.stringify(profile),
     });
@@ -44,7 +48,7 @@ export const uslyApi = {
     const q = encodeURIComponent(query);
     const ex = encodeURIComponent(excludeUsername);
     return apiFetch<{ users: UserContact[] }>(
-      `/api/users/search?q=${q}&exclude=${ex}`
+      `/api/users/search?q=${q}&currentUsername=${ex}`
     );
   },
 
@@ -58,7 +62,11 @@ export const uslyApi = {
 
   async getRequests(username: string) {
     const u = encodeURIComponent(username);
-    return apiFetch<{ incoming: IncomingRequest[]; outgoing: any[] }>(
+    return apiFetch<{
+      incomingPending: IncomingRequest[];
+      outgoingPending: IncomingRequest[];
+      acceptedConnections: IncomingRequest[];
+    }>(
       `/api/requests?username=${u}`
     );
   },
@@ -166,11 +174,13 @@ export function subscribeToUserStream(
   let xhr: XMLHttpRequest | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let lastIndex = 0;
+  let pendingText = "";
   let retryDelay = 1500;
 
   const connect = () => {
     if (closed || !username) return;
     lastIndex = 0;
+    pendingText = "";
     const url = `${getApiBaseUrl()}/api/calls/stream?username=${encodeURIComponent(username)}`;
     xhr = new XMLHttpRequest();
     xhr.open("GET", url, true);
@@ -188,22 +198,47 @@ export function subscribeToUserStream(
         const chunk = text.slice(lastIndex);
         lastIndex = text.length;
         if (chunk) {
-          const lines = chunk.split("\n");
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (line.startsWith("data:")) {
-              const jsonStr = line.slice(5).trim();
-              if (jsonStr) {
-                try {
-                  const parsed = JSON.parse(jsonStr);
-                  onEvent(parsed);
-                } catch {}
+          pendingText += chunk;
+          const frames = pendingText.split(/\r?\n\r?\n/);
+          pendingText = frames.pop() || "";
+          for (const frame of frames) {
+            const data = frame
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trim())
+              .join("\n");
+            if (!data) continue;
+            try {
+              const parsed = JSON.parse(data);
+              if (
+                parsed?.type === "incoming_call" ||
+                parsed?.type === "active_call" ||
+                parsed?.type === "call_update" ||
+                parsed?.type === "call_ended"
+              ) {
+                onEvent({ ...parsed, type: "call_signal", call: parsed.call });
+              } else if (parsed?.call && parsed?.status) {
+                onEvent({ type: "call_signal", call: parsed.call });
+              } else if (parsed?.callId && parsed?.callerUsername && parsed?.receiverUsername && parsed?.status) {
+                onEvent({ type: "call_signal", call: parsed });
+              } else if (parsed?.id && parsed?.senderUsername && parsed?.receiverUsername && parsed?.content !== undefined) {
+                onEvent({ type: "new_message", message: parsed });
+              } else if (parsed?.id && parsed?.senderUsername && parsed?.receiverUsername && parsed?.status) {
+                onEvent({
+                  type: parsed.status === "accepted" ? "request_accepted" : "new_request",
+                  request: parsed,
+                });
+              } else {
+                onEvent(parsed);
               }
+            } catch {
+              console.warn("Ignoring malformed user stream event.");
             }
           }
         }
       }
       if (xhr.readyState === XMLHttpRequest.DONE && !closed) {
+        pendingText = "";
         onStatusChange?.(false);
         scheduleReconnect();
       }

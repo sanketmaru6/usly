@@ -194,9 +194,9 @@ export default function CallModal({
           if (event.candidate && callIdRef.current) {
             uslyApi
               .sendCallSignal({
-                action: "ice_candidate",
+                action: "candidate",
                 callId: callIdRef.current,
-                role: isCaller ? "caller" : "receiver",
+                isCaller,
                 candidate: event.candidate.toJSON
                   ? event.candidate.toJSON()
                   : event.candidate,

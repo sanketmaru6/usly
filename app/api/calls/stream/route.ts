@@ -62,6 +62,10 @@ export async function GET(req: NextRequest) {
         sendEvent("message", msg);
       };
 
+      const onMessageReaction = (reaction: any) => {
+        sendEvent("message_reaction", reaction);
+      };
+
       const onRequest = (reqData: any) => {
         sendEvent("request", reqData);
       };
@@ -70,6 +74,7 @@ export async function GET(req: NextRequest) {
         signalingEmitter.on("call:" + username, onUserCall);
         signalingEmitter.on("message:" + username, onMessage);
         signalingEmitter.on("message_sent:" + username, onMessage);
+        signalingEmitter.on("message_reaction:" + username, onMessageReaction);
         signalingEmitter.on("request:" + username, onRequest);
         signalingEmitter.on("request_update:" + username, onRequest);
       }
@@ -91,6 +96,7 @@ export async function GET(req: NextRequest) {
           signalingEmitter.off("call:" + username, onUserCall);
           signalingEmitter.off("message:" + username, onMessage);
           signalingEmitter.off("message_sent:" + username, onMessage);
+          signalingEmitter.off("message_reaction:" + username, onMessageReaction);
           signalingEmitter.off("request:" + username, onRequest);
           signalingEmitter.off("request_update:" + username, onRequest);
         }

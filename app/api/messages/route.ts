@@ -1,7 +1,7 @@
 import { NextResponse, NextRequest } from "next/server";
 import { connectToDatabase } from "@/lib/db";
 import { Message } from "@/lib/models/Message";
-import { signalingStore } from "@/lib/signalingStore";
+import { signalingEmitter, signalingStore } from "@/lib/signalingStore";
 import { sendMobilePush } from "@/lib/pushNotifications";
 
 export const dynamic = "force-dynamic";
@@ -105,33 +105,30 @@ export async function POST(req: NextRequest) {
     const sUname = senderUsername.toLowerCase().trim();
     const rUname = receiverUsername.toLowerCase().trim();
 
-    // ── STEP 1: Save to MongoDB FIRST (source of truth) ──
-    let dbId: string | null = null;
-    try {
-      const dbRes = await connectToDatabase();
-      if (dbRes.isConnected) {
-        const saved = await Message.create({
-          senderId: sUname,
-          senderUsername: sUname,
-          senderName: senderName || sUname,
-          senderAvatar: senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
-          receiverUsername: rUname,
-          receiverId: rUname,
-          type: type || "text",
-          content,
-          audioDuration: audioDuration || 0,
-          reactions: [],
-        });
-        if (saved) {
-          dbId = saved._id.toString();
-        }
-      }
-    } catch (err: any) {
-      console.error("Save message DB error:", err.message);
+    // Messages must be durable to reach users on other app/server instances.
+    const dbRes = await connectToDatabase();
+    if (!dbRes.isConnected) {
+      return NextResponse.json(
+        { error: "Shared database is unavailable; message was not sent." },
+        { status: 503 }
+      );
     }
 
+    const saved = await Message.create({
+      senderId: sUname,
+      senderUsername: sUname,
+      senderName: senderName || sUname,
+      senderAvatar: senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
+      receiverUsername: rUname,
+      receiverId: rUname,
+      type: type || "text",
+      content,
+      audioDuration: audioDuration || 0,
+      reactions: [],
+    });
+
     const newMessage = {
-      id: dbId || "msg_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
+      id: saved._id.toString(),
       senderId: `usr_${sUname}`,
       senderUsername: sUname,
       senderName: senderName || sUname,
@@ -191,31 +188,44 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    // Update in-memory for instant SSE reflection
-    signalingStore.addReaction(messageId, user, emoji);
-
-    // Persist to MongoDB
-    try {
-      const dbRes = await connectToDatabase();
-      if (dbRes.isConnected && messageId.length === 24) {
-        const msg = await Message.findById(messageId);
-        if (msg) {
-          const idx = msg.reactions.findIndex((r) => r.user === user);
-          if (idx > -1) {
-            if (msg.reactions[idx].emoji === emoji) {
-              msg.reactions.splice(idx, 1);
-            } else {
-              msg.reactions[idx].emoji = emoji;
-            }
-          } else {
-            msg.reactions.push({ user, emoji });
-          }
-          await msg.save();
-        }
-      }
-    } catch (e: any) {
-      console.error("Reaction DB error:", e.message);
+    if (!/^[a-f\d]{24}$/i.test(messageId)) {
+      return NextResponse.json({ error: "Invalid message id." }, { status: 400 });
     }
+
+    const dbRes = await connectToDatabase();
+    if (!dbRes.isConnected) {
+      return NextResponse.json(
+        { error: "Shared database is unavailable; reaction was not saved." },
+        { status: 503 }
+      );
+    }
+
+    const msg = await Message.findById(messageId);
+    if (!msg) {
+      return NextResponse.json({ error: "Message not found." }, { status: 404 });
+    }
+    const idx = msg.reactions.findIndex((r) => r.user === user);
+    if (idx > -1) {
+      if (msg.reactions[idx].emoji === emoji) {
+        msg.reactions.splice(idx, 1);
+      } else {
+        msg.reactions[idx].emoji = emoji;
+      }
+    } else {
+      msg.reactions.push({ user, emoji });
+    }
+    await msg.save();
+
+    signalingStore.addReaction(messageId, user, emoji);
+    const reactionEvent = { type: "message_reaction", messageId, user, emoji };
+    signalingEmitter.emit(
+      "message_reaction:" + msg.senderUsername.toLowerCase(),
+      reactionEvent
+    );
+    signalingEmitter.emit(
+      "message_reaction:" + msg.receiverUsername.toLowerCase(),
+      reactionEvent
+    );
 
     return NextResponse.json({ success: true, messageId, emoji });
   } catch (error: any) {

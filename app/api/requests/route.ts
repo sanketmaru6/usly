@@ -37,8 +37,13 @@ export async function GET(req: NextRequest) {
   // 2. Fetch and merge from MongoDB with case-insensitive matching
   try {
     const dbRes = await connectToDatabase();
-    if (dbRes.isConnected) {
-      const userRegex = new RegExp(`^${username}$`, "i");
+    if (!dbRes.isConnected) {
+      return NextResponse.json(
+        { error: "Shared database is unavailable; requests cannot be synchronized." },
+        { status: 503 }
+      );
+    }
+    const userRegex = new RegExp(`^${username}$`, "i");
       // 7-day window so pending requests do not prematurely vanish
       const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
@@ -135,9 +140,9 @@ export async function GET(req: NextRequest) {
           }
         }
       }
-    }
   } catch (err: any) {
     console.error("Requests GET error:", err.message);
+    return NextResponse.json({ error: "Could not load requests." }, { status: 500 });
   }
 
   // Filter out any pending that have already been accepted
@@ -175,44 +180,45 @@ export async function POST(req: NextRequest) {
       const sUname = senderUsername.toLowerCase().trim();
       const rUname = receiverUsername.toLowerCase().trim();
 
+      if (sUname === rUname) {
+        return NextResponse.json({ error: "You cannot send a request to yourself." }, { status: 400 });
+      }
+
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: "Shared database is unavailable; request was not sent." },
+          { status: 503 }
+        );
+      }
+
+      const saved = await FriendRequest.findOneAndUpdate(
+        {
+          $or: [
+            { senderUsername: new RegExp(`^${sUname}$`, "i"), receiverUsername: new RegExp(`^${rUname}$`, "i") },
+            { senderUsername: new RegExp(`^${rUname}$`, "i"), receiverUsername: new RegExp(`^${sUname}$`, "i") },
+          ],
+        },
+        {
+          $set: {
+            senderUsername: sUname,
+            senderName: senderName || sUname,
+            senderAvatar: senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
+            receiverUsername: rUname,
+            status: "pending",
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        },
+        { upsert: true, new: true }
+      );
       const reqObj = signalingStore.sendRequest(
         sUname,
         senderName || sUname,
         senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
         rUname
       );
-
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          const saved = await FriendRequest.findOneAndUpdate(
-            {
-              $or: [
-                { senderUsername: new RegExp(`^${sUname}$`, "i"), receiverUsername: new RegExp(`^${rUname}$`, "i") },
-                { senderUsername: new RegExp(`^${rUname}$`, "i"), receiverUsername: new RegExp(`^${sUname}$`, "i") },
-              ],
-            },
-            {
-              $set: {
-                senderUsername: sUname,
-                senderName: senderName || sUname,
-                senderAvatar: senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
-                receiverUsername: rUname,
-                status: "pending",
-                createdAt: new Date(),
-                updatedAt: new Date(),
-              },
-            },
-            { upsert: true, new: true }
-          );
-          if (saved) {
-            reqObj.id = saved._id.toString();
-          }
-        }
-      } catch (e: any) {
-        console.error("DB send request error:", e.message);
-      }
-
+      reqObj.id = saved._id.toString();
       return NextResponse.json({ success: true, request: reqObj });
     }
 
@@ -222,29 +228,27 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "RequestId or users required" }, { status: 400 });
       }
 
-      const accepted = signalingStore.acceptRequest(requestId, senderUsername, receiverUsername);
-
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          const conditions: any[] = [];
-          if (requestId && requestId.length === 24) {
-            conditions.push({ _id: requestId });
-          }
-          if (senderUsername && receiverUsername) {
-            const sU = senderUsername.toLowerCase().trim();
-            const rU = receiverUsername.toLowerCase().trim();
-            conditions.push({ senderUsername: new RegExp(`^${sU}$`, "i"), receiverUsername: new RegExp(`^${rU}$`, "i") });
-            conditions.push({ senderUsername: new RegExp(`^${rU}$`, "i"), receiverUsername: new RegExp(`^${sU}$`, "i") });
-          }
-          if (conditions.length > 0) {
-            await FriendRequest.updateMany({ $or: conditions }, { status: "accepted" });
-          }
-        }
-      } catch (e: any) {
-        console.error("DB accept request error:", e.message);
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: "Shared database is unavailable; request was not accepted." },
+          { status: 503 }
+        );
       }
 
+      const conditions: any[] = [];
+      if (requestId && requestId.length === 24) conditions.push({ _id: requestId });
+      if (senderUsername && receiverUsername) {
+        const sU = senderUsername.toLowerCase().trim();
+        const rU = receiverUsername.toLowerCase().trim();
+        conditions.push({ senderUsername: new RegExp(`^${sU}$`, "i"), receiverUsername: new RegExp(`^${rU}$`, "i") });
+        conditions.push({ senderUsername: new RegExp(`^${rU}$`, "i"), receiverUsername: new RegExp(`^${sU}$`, "i") });
+      }
+      const result = await FriendRequest.updateMany({ $or: conditions }, { status: "accepted" });
+      if (result.matchedCount === 0) {
+        return NextResponse.json({ error: "Request not found." }, { status: 404 });
+      }
+      const accepted = signalingStore.acceptRequest(requestId, senderUsername, receiverUsername);
       return NextResponse.json({ success: true, request: accepted });
     }
 
@@ -254,29 +258,27 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "RequestId or users required" }, { status: 400 });
       }
 
-      const declined = signalingStore.declineRequest(requestId, senderUsername, receiverUsername);
-
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          const conditions: any[] = [];
-          if (requestId && requestId.length === 24) {
-            conditions.push({ _id: requestId });
-          }
-          if (senderUsername && receiverUsername) {
-            const sU = senderUsername.toLowerCase().trim();
-            const rU = receiverUsername.toLowerCase().trim();
-            conditions.push({ senderUsername: new RegExp(`^${sU}$`, "i"), receiverUsername: new RegExp(`^${rU}$`, "i") });
-            conditions.push({ senderUsername: new RegExp(`^${rU}$`, "i"), receiverUsername: new RegExp(`^${sU}$`, "i") });
-          }
-          if (conditions.length > 0) {
-            await FriendRequest.updateMany({ $or: conditions }, { status: "declined" });
-          }
-        }
-      } catch (e: any) {
-        console.error("DB decline request error:", e.message);
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: "Shared database is unavailable; request was not declined." },
+          { status: 503 }
+        );
       }
 
+      const conditions: any[] = [];
+      if (requestId && requestId.length === 24) conditions.push({ _id: requestId });
+      if (senderUsername && receiverUsername) {
+        const sU = senderUsername.toLowerCase().trim();
+        const rU = receiverUsername.toLowerCase().trim();
+        conditions.push({ senderUsername: new RegExp(`^${sU}$`, "i"), receiverUsername: new RegExp(`^${rU}$`, "i") });
+        conditions.push({ senderUsername: new RegExp(`^${rU}$`, "i"), receiverUsername: new RegExp(`^${sU}$`, "i") });
+      }
+      const result = await FriendRequest.updateMany({ $or: conditions }, { status: "declined" });
+      if (result.matchedCount === 0) {
+        return NextResponse.json({ error: "Request not found." }, { status: 404 });
+      }
+      const declined = signalingStore.declineRequest(requestId, senderUsername, receiverUsername);
       return NextResponse.json({ success: true, request: declined });
     }
 

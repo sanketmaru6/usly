@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, AppStateStatus, StatusBar, View } from "react-native";
+import { Alert, AppState, AppStateStatus, StatusBar, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { loadApiBaseUrl, USLY_COLORS } from "./src/constants/config";
@@ -100,22 +100,58 @@ export default function App() {
   const refreshHubData = useCallback(async () => {
     if (!profile?.username) return;
     const [convRes, reqRes, histRes] = await Promise.all([
-      uslyApi.getConversations(profile.username).catch(() => ({ conversations: [] })),
-      uslyApi.getRequests(profile.username).catch(() => ({ incoming: [] })),
-      uslyApi.getCallHistory(profile.username).catch(() => ({ history: [] })),
+      uslyApi.getConversations(profile.username).catch((error) => {
+        console.warn("Could not refresh conversations:", error);
+        return null;
+      }),
+      uslyApi.getRequests(profile.username).catch((error) => {
+        console.warn("Could not refresh requests:", error);
+        return null;
+      }),
+      uslyApi.getCallHistory(profile.username).catch((error) => {
+        console.warn("Could not refresh call history:", error);
+        return null;
+      }),
     ]);
-    setConversations(convRes.conversations || []);
-    setRequests(reqRes.incoming || []);
-    setCallHistory(histRes.history || []);
+    if (convRes) setConversations(convRes.conversations || []);
+    if (reqRes) setRequests(reqRes.incomingPending || []);
+    if (histRes) setCallHistory(histRes.history || []);
   }, [profile?.username]);
 
   const loadMessages = useCallback(
     async (partnerUsername: string) => {
       if (!profile?.username) return;
-      const res = await uslyApi
-        .getMessages(profile.username, partnerUsername)
-        .catch(() => ({ messages: [] }));
-      setMessages(res.messages || []);
+      try {
+        const res = await uslyApi.getMessages(profile.username, partnerUsername);
+        if (
+          activePartnerRef.current?.username.toLowerCase() !==
+          partnerUsername.toLowerCase()
+        ) {
+          return;
+        }
+        const myUsername = profile.username.toLowerCase();
+        const otherUsername = partnerUsername.toLowerCase();
+        setMessages((current) => {
+          const isCurrentThread = (message: MessageItem) => {
+            const sender = message.senderUsername.toLowerCase();
+            const receiver = message.receiverUsername.toLowerCase();
+            return (
+              (sender === myUsername && receiver === otherUsername) ||
+              (sender === otherUsername && receiver === myUsername)
+            );
+          };
+          const merged = new Map<string, MessageItem>();
+          for (const message of current.filter(isCurrentThread)) {
+            merged.set(message.id, message);
+          }
+          for (const message of res.messages || []) merged.set(message.id, message);
+          return Array.from(merged.values()).sort(
+            (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+          );
+        });
+      } catch (error) {
+        console.warn("Could not refresh messages:", error);
+      }
     },
     [profile?.username]
   );
@@ -167,6 +203,7 @@ export default function App() {
             `https://api.dicebear.com/7.x/big-ears/png?seed=${data.senderUsername}`,
           status: "online",
         };
+        activePartnerRef.current = contact;
         setActivePartner(contact);
         loadMessages(contact.username);
       }
@@ -284,6 +321,19 @@ export default function App() {
     return () => unsub();
   }, [profile?.username, refreshHubData]);
 
+  // Reconcile database-backed state when SSE is unavailable or handled by another server instance.
+  useEffect(() => {
+    if (!profile?.username) return;
+    const timer = setInterval(() => {
+      if (appStateRef.current !== "active") return;
+      void refreshHubData();
+      if (activePartnerRef.current) {
+        void loadMessages(activePartnerRef.current.username);
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [profile?.username, refreshHubData, loadMessages]);
+
   // Search users live
   useEffect(() => {
     if (!profile?.username) return;
@@ -319,6 +369,7 @@ export default function App() {
   };
 
   const handleOpenChat = async (contact: UserContact) => {
+    activePartnerRef.current = contact;
     setActivePartner(contact);
     await loadMessages(contact.username);
   };
@@ -352,11 +403,19 @@ export default function App() {
 
   const handleReactMessage = async (messageId: string, emoji: string) => {
     if (!profile) return;
-    await uslyApi.reactToMessage(messageId, profile.username, emoji).catch(() => {});
+    try {
+      await uslyApi.reactToMessage(messageId, profile.username, emoji);
+    } catch (error: any) {
+      Alert.alert("Reaction not sent", error?.message || "Please try again.");
+    }
   };
 
   const handleSendPing = async (ping: PingOption) => {
-    await handleSendMessage("love_ping", ping.messageContent);
+    try {
+      await handleSendMessage("love_ping", ping.messageContent);
+    } catch (error: any) {
+      Alert.alert("Ping not sent", error?.message || "Please try again.");
+    }
   };
 
   const handleStartCall = (contact: UserContact, type: "audio" | "video") => {
