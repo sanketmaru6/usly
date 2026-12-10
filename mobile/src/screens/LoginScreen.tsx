@@ -5,6 +5,7 @@ import {
   Image,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -14,12 +15,12 @@ import {
   View,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import * as WebBrowser from "expo-web-browser";
+import { WebView } from "react-native-webview";
 import * as AuthSession from "expo-auth-session";
 import * as Crypto from "expo-crypto";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Path } from "react-native-svg";
-import { ArrowRight, Heart, Server, Sparkles } from "lucide-react-native";
+import { ArrowRight, Heart, Server, Sparkles, X } from "lucide-react-native";
 import {
   QUICK_AVATARS,
   USLY_COLORS,
@@ -29,9 +30,11 @@ import {
 import { uslyApi } from "../services/api";
 import { UserProfile } from "../types";
 
-WebBrowser.maybeCompleteAuthSession();
-
 const GOOGLE_AUTH_STATE_KEY = "usly_mobile_google_auth_state";
+const IN_APP_GOOGLE_UA =
+  Platform.OS === "android"
+    ? "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    : "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
 interface Props {
   onLoginSuccess: (profile: UserProfile) => void | Promise<void>;
@@ -45,7 +48,9 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [googleModalUrl, setGoogleModalUrl] = useState<string | null>(null);
   const handledGoogleStatesRef = useRef(new Set<string>());
+  const pendingGoogleStateRef = useRef<string | null>(null);
 
   const completeLogin = async (
     loginEmail: string,
@@ -161,41 +166,35 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
     return () => subscription.remove();
   }, []);
 
-  // Uses the shared Next.js /mobile-auth page so the Web Google OAuth Client ID
-  // works in both Expo Go (exp://...) and standalone APK (usly://...) without custom scheme errors.
+  // Opens Google Sign-In inside an in-app Modal WebView so the user never leaves the mobile app.
   const handleGoogleSignIn = async () => {
     setError("");
-    setLoading(true);
-    let state: string | null = null;
     try {
       const baseUrl = await setApiBaseUrl(serverUrl);
-      state = Crypto.randomUUID();
+      const state = Crypto.randomUUID();
       const redirect = new URL(
         AuthSession.makeRedirectUri({ scheme: "usly", path: "auth" })
       );
       redirect.searchParams.set("state", state);
       const returnUrl = redirect.toString();
+      pendingGoogleStateRef.current = state;
       await AsyncStorage.setItem(GOOGLE_AUTH_STATE_KEY, state);
-      const authUrl = `${baseUrl}/mobile-auth?redirect=${encodeURIComponent(returnUrl)}`;
-
-      const result = await WebBrowser.openAuthSessionAsync(authUrl, returnUrl);
-      if (result.type === "success" && result.url) {
-        const handled = await handleGoogleRedirectUrl(result.url);
-        if (handled || handledGoogleStatesRef.current.has(state)) return;
-      }
-      if (!handledGoogleStatesRef.current.has(state)) {
-        setError("Google Sign-In was cancelled or failed. You can use email sign-in below.");
-      }
+      const authUrl = `${baseUrl}/mobile-auth?redirect=${encodeURIComponent(returnUrl)}&state=${encodeURIComponent(state)}`;
+      setGoogleModalUrl(authUrl);
     } catch (err: any) {
       setError(
         err?.message ||
           "Could not open Google Sign-In. Check your Shared Backend URL below."
       );
-    } finally {
-      if (state && !handledGoogleStatesRef.current.has(state)) {
-        await AsyncStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
-      }
-      setLoading(false);
+    }
+  };
+
+  const closeGoogleModal = async () => {
+    setGoogleModalUrl(null);
+    const state = pendingGoogleStateRef.current;
+    pendingGoogleStateRef.current = null;
+    if (state && !handledGoogleStatesRef.current.has(state)) {
+      await AsyncStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
     }
   };
 
@@ -344,6 +343,66 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      <Modal
+        visible={Boolean(googleModalUrl)}
+        animationType="slide"
+        onRequestClose={() => void closeGoogleModal()}
+      >
+        <View style={styles.webModalRoot}>
+          <View style={styles.webModalHeader}>
+            <Text style={styles.webModalTitle}>Continue with Google</Text>
+            <TouchableOpacity
+              onPress={() => void closeGoogleModal()}
+              style={styles.webModalClose}
+            >
+              <X size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+          {googleModalUrl && (
+            <WebView
+              source={{ uri: googleModalUrl }}
+              userAgent={IN_APP_GOOGLE_UA}
+              javaScriptEnabled
+              domStorageEnabled
+              thirdPartyCookiesEnabled
+              sharedCookiesEnabled
+              onShouldStartLoadWithRequest={(req) => {
+                if (req.url.startsWith("usly://")) {
+                  setGoogleModalUrl(null);
+                  void handleGoogleRedirectUrl(req.url);
+                  return false;
+                }
+                return true;
+              }}
+              onMessage={(event) => {
+                try {
+                  const data = JSON.parse(event.nativeEvent.data);
+                  if (data?.type === "usly_google_auth" && data?.email) {
+                    const st = data.state || pendingGoogleStateRef.current;
+                    if (st && handledGoogleStatesRef.current.has(st)) return;
+                    if (st) handledGoogleStatesRef.current.add(st);
+                    pendingGoogleStateRef.current = null;
+                    setGoogleModalUrl(null);
+                    void AsyncStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
+                    void completeLogin(
+                      data.email,
+                      data.name || "",
+                      data.picture || undefined
+                    );
+                  }
+                } catch {}
+              }}
+              startInLoadingState
+              renderLoading={() => (
+                <View style={styles.webModalLoading}>
+                  <ActivityIndicator size="large" color={USLY_COLORS.pink} />
+                </View>
+              )}
+            />
+          )}
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -352,6 +411,43 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: USLY_COLORS.dark,
+  },
+  webModalRoot: {
+    flex: 1,
+    backgroundColor: USLY_COLORS.dark,
+    paddingTop: Platform.OS === "ios" ? 48 : 32,
+  },
+  webModalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: USLY_COLORS.border,
+  },
+  webModalTitle: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  webModalClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: "rgba(255,255,255,0.08)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  webModalLoading: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: USLY_COLORS.dark,
+    alignItems: "center",
+    justifyContent: "center",
   },
   scroll: {
     flexGrow: 1,

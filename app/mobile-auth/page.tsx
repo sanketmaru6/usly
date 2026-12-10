@@ -6,6 +6,9 @@ import { Heart } from "lucide-react";
 declare global {
   interface Window {
     google?: any;
+    ReactNativeWebView?: {
+      postMessage: (data: string) => void;
+    };
   }
 }
 
@@ -35,17 +38,34 @@ export default function MobileGoogleAuthPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const redirectUri = params.get("redirect") || "usly://auth";
+    const stateParam = params.get("state") || "";
 
     const handleCredential = (response: any) => {
       const payload = response?.credential ? parseJwt(response.credential) : null;
       if (payload?.email) {
         setStatus("Signing you into Usly...");
+        const userName = payload.name || payload.given_name || payload.email.split("@")[0];
+        const userPicture = payload.picture || "";
+
+        if (window.ReactNativeWebView?.postMessage) {
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({
+              type: "usly_google_auth",
+              state: stateParam,
+              email: payload.email,
+              name: userName,
+              picture: userPicture,
+            })
+          );
+          return;
+        }
+
         const sep = redirectUri.includes("?") ? "&" : "?";
         const target =
           `${redirectUri}${sep}` +
           `email=${encodeURIComponent(payload.email)}` +
-          `&name=${encodeURIComponent(payload.name || payload.given_name || payload.email.split("@")[0])}` +
-          `&picture=${encodeURIComponent(payload.picture || "")}`;
+          `&name=${encodeURIComponent(userName)}` +
+          `&picture=${encodeURIComponent(userPicture)}`;
         window.location.href = target;
       } else {
         setStatus("Could not verify Google account. Please try again.");

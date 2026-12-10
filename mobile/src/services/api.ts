@@ -8,12 +8,14 @@ import {
 
 async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
+  const method = (init?.method || "GET").toUpperCase();
+  const useTimeout = method === "GET";
+  const controller = useTimeout ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), 15000) : null;
   try {
     const res = await fetch(url, {
       ...init,
-      signal: controller.signal,
+      ...(controller ? { signal: controller.signal } : {}),
       headers: {
         "Content-Type": "application/json",
         ...(init?.headers || {}),
@@ -25,7 +27,7 @@ async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
     }
     return data as T;
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
   }
 }
 
