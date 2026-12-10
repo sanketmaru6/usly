@@ -79,6 +79,23 @@ export default function ChatRoomScreen({
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const playerRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
   const listRef = useRef<FlatList>(null);
+  const prevCountRef = useRef<number>(0);
+
+  React.useEffect(() => {
+    prevCountRef.current = 0;
+    const t = setTimeout(() => {
+      listRef.current?.scrollToEnd({ animated: false });
+    }, 30);
+    return () => clearTimeout(t);
+  }, [partner.username]);
+
+  React.useEffect(() => {
+    if (messages.length > prevCountRef.current) {
+      const animated = prevCountRef.current > 0;
+      listRef.current?.scrollToEnd({ animated });
+    }
+    prevCountRef.current = messages.length;
+  }, [messages.length]);
 
   const sendMessage = async (
     type: MessageItem["type"],
@@ -319,7 +336,6 @@ export default function ChatRoomScreen({
         keyExtractor={(item) => item.id}
         renderItem={renderMessage}
         contentContainerStyle={styles.listContent}
-        onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
       />
 
       {/* Sticker Tray */}

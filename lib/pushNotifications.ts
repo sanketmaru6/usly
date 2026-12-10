@@ -110,7 +110,9 @@ function sanitizePushData(data?: Record<string, any>): Record<string, any> {
   return sanitized;
 }
 
-export async function sendMobilePush(payload: ExpoPushPayload) {
+export async function sendMobilePush(
+  payload: ExpoPushPayload
+): Promise<{ ok: boolean; error?: string; ticket?: any }> {
   try {
     const token = await getPushToken(payload.toUsername);
     if (
@@ -118,8 +120,9 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
       (!token.startsWith("ExponentPushToken[") &&
         !token.startsWith("ExpoPushToken["))
     ) {
-      console.warn(`No valid Expo push token registered for ${payload.toUsername}.`);
-      return;
+      const msg = `No valid Expo push token registered for ${payload.toUsername}.`;
+      console.warn(msg);
+      return { ok: false, error: msg };
     }
 
     const controller = new AbortController();
@@ -157,15 +160,16 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
     const tickets = Array.isArray(result?.data) ? result.data : [result?.data];
     const rejectedTicket = tickets.find((ticket: any) => ticket?.status === "error");
     if (!response.ok || rejectedTicket) {
-      console.warn(
-        "Expo push notification was rejected:",
-        rejectedTicket?.message || response.status
-      );
+      const errMsg = rejectedTicket?.message || `HTTP ${response.status}`;
+      console.warn("Expo push notification was rejected:", errMsg);
       if (rejectedTicket?.details?.error === "DeviceNotRegistered") {
         await clearPushToken(payload.toUsername);
       }
+      return { ok: false, error: errMsg, ticket: rejectedTicket || result };
     }
-  } catch (err) {
+    return { ok: true, ticket: tickets[0] || result };
+  } catch (err: any) {
     console.warn("Expo push send error:", err);
+    return { ok: false, error: err?.message || "Expo push send error" };
   }
 }

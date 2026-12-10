@@ -34,10 +34,40 @@ function getMessageCacheKey(username: string, partnerUsername: string) {
 function mergeMessages(current: MessageItem[], incoming: MessageItem[]) {
   const merged = new Map<string, MessageItem>();
   for (const message of current) merged.set(message.id, message);
-  for (const message of incoming) merged.set(message.id, message);
+  for (const message of incoming) {
+    // Replace matching optimistic placeholder when authoritative server message arrives
+    if (!message.id.startsWith("opt_")) {
+      for (const [key, val] of merged.entries()) {
+        if (
+          key.startsWith("opt_") &&
+          val.content === message.content &&
+          val.senderUsername.toLowerCase() === message.senderUsername.toLowerCase()
+        ) {
+          merged.delete(key);
+        }
+      }
+    }
+    merged.set(message.id, message);
+  }
   return Array.from(merged.values())
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
     .slice(-MESSAGE_CACHE_LIMIT);
+}
+
+function formatPreviewForMessage(msg: MessageItem, myUsername: string): string {
+  let preview = msg.content;
+  if (msg.type === "love_ping") {
+    preview = "💖 Sent a Love Ping!";
+  } else if (msg.type === "image") {
+    preview = "📷 Photo";
+  } else if (msg.type === "voice") {
+    preview = `🎤 Voice note (${msg.audioDuration || 3}s)`;
+  } else if (msg.type === "sticker") {
+    preview = `✨ ${msg.content}`;
+  }
+  return msg.senderUsername.toLowerCase() === myUsername.toLowerCase()
+    ? `You: ${preview}`
+    : preview;
 }
 
 function areMessagesEqual(a: MessageItem[], b: MessageItem[]) {
@@ -83,8 +113,12 @@ export default function App() {
   const activePartnerRef = useRef<UserContact | null>(null);
   const handledNotificationIdsRef = useRef<Set<string>>(new Set());
   const messagesRef = useRef<MessageItem[]>([]);
+  const threadsRef = useRef<Record<string, MessageItem[]>>({});
+  const syncedThreadsRef = useRef<Set<string>>(new Set());
+  const conversationsRef = useRef<UserContact[]>([]);
   activePartnerRef.current = activePartner;
   messagesRef.current = messages;
+  conversationsRef.current = conversations;
 
   useEffect(() => {
     mobileNotifications.setActiveChatPartner(activePartner?.username ?? null);
@@ -144,35 +178,50 @@ export default function App() {
     }
   }, [profile?.username]);
 
+  const updateConversationPreview = useCallback(
+    (msg: MessageItem, partnerUsername: string) => {
+      if (!profile?.username) return;
+      const key = partnerUsername.toLowerCase();
+      const preview = formatPreviewForMessage(msg, profile.username);
+      setConversations((prev) => {
+        const idx = prev.findIndex((c) => c.username.toLowerCase() === key);
+        if (idx === -1) return prev;
+        const target = prev[idx];
+        const updated: UserContact = {
+          ...target,
+          lastMessage: preview,
+          lastMessageTime: msg.createdAt,
+        };
+        const rest = prev.filter((_, i) => i !== idx);
+        return [updated, ...rest];
+      });
+    },
+    [profile?.username]
+  );
+
   const updateCurrentThreadMessages = useCallback(
     (partnerUsername: string, incoming: MessageItem[]) => {
-      if (
-        !profile?.username ||
-        activePartnerRef.current?.username.toLowerCase() !==
-          partnerUsername.toLowerCase()
-      ) {
-        return;
+      if (!profile?.username) return;
+      const partnerKey = partnerUsername.toLowerCase();
+      const currentThread = threadsRef.current[partnerKey] || [];
+      const merged = mergeMessages(currentThread, incoming);
+
+      if (!areMessagesEqual(currentThread, merged)) {
+        threadsRef.current[partnerKey] = merged;
+        void AsyncStorage.setItem(
+          getMessageCacheKey(profile.username, partnerKey),
+          JSON.stringify(merged)
+        ).catch((error) => {
+          console.warn("Could not cache chat messages:", error);
+        });
       }
 
-      const currentThread = messagesRef.current.filter(
-        (message) =>
-          (message.senderUsername.toLowerCase() === profile.username.toLowerCase() &&
-            message.receiverUsername.toLowerCase() === partnerUsername.toLowerCase()) ||
-          (message.senderUsername.toLowerCase() === partnerUsername.toLowerCase() &&
-            message.receiverUsername.toLowerCase() === profile.username.toLowerCase())
-      );
-      const merged = mergeMessages(currentThread, incoming);
-      if (areMessagesEqual(messagesRef.current, merged)) {
-        return;
+      if (activePartnerRef.current?.username.toLowerCase() === partnerKey) {
+        if (!areMessagesEqual(messagesRef.current, merged)) {
+          messagesRef.current = merged;
+          setMessages(merged);
+        }
       }
-      messagesRef.current = merged;
-      setMessages(merged);
-      void AsyncStorage.setItem(
-        getMessageCacheKey(profile.username, partnerUsername),
-        JSON.stringify(merged)
-      ).catch((error) => {
-        console.warn("Could not cache chat messages:", error);
-      });
     },
     [profile?.username]
   );
@@ -180,16 +229,17 @@ export default function App() {
   const loadMessages = useCallback(
     async (partnerUsername: string) => {
       if (!profile?.username) return;
+      const partnerKey = partnerUsername.toLowerCase();
 
       let serverRefreshSucceeded = false;
-      if (messagesRef.current.length === 0) {
-        const cacheKey = getMessageCacheKey(profile.username, partnerUsername);
+      if (!threadsRef.current[partnerKey] || threadsRef.current[partnerKey].length === 0) {
+        const cacheKey = getMessageCacheKey(profile.username, partnerKey);
         void AsyncStorage.getItem(cacheKey)
           .then((cached) => {
             if (!cached || serverRefreshSucceeded) return;
             const parsed = JSON.parse(cached);
             if (Array.isArray(parsed)) {
-              updateCurrentThreadMessages(partnerUsername, parsed);
+              updateCurrentThreadMessages(partnerKey, parsed);
             }
           })
           .catch((error) => {
@@ -200,13 +250,45 @@ export default function App() {
       try {
         const res = await uslyApi.getMessages(profile.username, partnerUsername);
         serverRefreshSucceeded = true;
-        updateCurrentThreadMessages(partnerUsername, res.messages || []);
+        syncedThreadsRef.current.add(partnerKey);
+        updateCurrentThreadMessages(partnerKey, res.messages || []);
       } catch (error) {
         console.warn("Could not refresh messages:", error);
       }
     },
     [profile?.username, updateCurrentThreadMessages]
   );
+
+  // Preload cached threads and warm unsynced conversations in background (WhatsApp-style)
+  useEffect(() => {
+    if (!profile?.username || conversations.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (const conv of conversations) {
+        if (cancelled) break;
+        const key = conv.username.toLowerCase();
+        if (!threadsRef.current[key]) {
+          try {
+            const cached = await AsyncStorage.getItem(
+              getMessageCacheKey(profile.username, key)
+            );
+            if (cached) {
+              const parsed = JSON.parse(cached);
+              if (Array.isArray(parsed)) {
+                threadsRef.current[key] = parsed;
+              }
+            }
+          } catch {}
+        }
+        if (!syncedThreadsRef.current.has(key)) {
+          await loadMessages(conv.username);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.username, conversations.length, loadMessages]);
 
   useEffect(() => {
     if (!profile?.username) return;
@@ -383,6 +465,7 @@ export default function App() {
               : msg.senderUsername.toLowerCase();
 
           updateCurrentThreadMessages(partnerUname, [msg]);
+          updateConversationPreview(msg, partnerUname);
 
           if (msg.senderUsername.toLowerCase() !== profile.username.toLowerCase()) {
             const isBg = appStateRef.current !== "active";
@@ -417,7 +500,9 @@ export default function App() {
               });
             }
           }
-          refreshHubData();
+          if (!conversationsRef.current.some((c) => c.username.toLowerCase() === partnerUname)) {
+            refreshHubData();
+          }
         } else if (evt.type === "message_reaction") {
           setMessages((prev) =>
             prev.map((m) => {
@@ -512,12 +597,16 @@ export default function App() {
   };
 
   const handleOpenChat = async (contact: UserContact) => {
+    const key = contact.username.toLowerCase();
+    const cached = threadsRef.current[key] || [];
     activePartnerRef.current = contact;
     setActivePartner(contact);
-    messagesRef.current = [];
-    setMessages([]);
+    messagesRef.current = cached;
+    setMessages(cached);
     void mobileNotifications.clearBadge();
-    await loadMessages(contact.username);
+    if (!syncedThreadsRef.current.has(key) || cached.length === 0) {
+      void loadMessages(contact.username);
+    }
   };
 
   const handleSendMessage = async (
@@ -531,17 +620,44 @@ export default function App() {
       mobileNotifications.triggerLoveHaptic();
     }
 
-    const res = await uslyApi.sendMessage({
-      senderUsername: profile.username,
+    const optId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const optimisticMsg: MessageItem = {
+      id: optId,
+      senderUsername: profile.username.toLowerCase(),
       senderName: profile.name,
       senderAvatar: profile.avatar,
-      receiverUsername: activePartner.username,
+      receiverUsername: activePartner.username.toLowerCase(),
       type,
       content,
       audioDuration,
-    });
-    if (res.message) {
-      updateCurrentThreadMessages(activePartner.username, [res.message]);
+      reactions: [],
+      createdAt: new Date().toISOString(),
+    };
+    updateCurrentThreadMessages(activePartner.username, [optimisticMsg]);
+    updateConversationPreview(optimisticMsg, activePartner.username);
+
+    try {
+      const res = await uslyApi.sendMessage({
+        senderUsername: profile.username,
+        senderName: profile.name,
+        senderAvatar: profile.avatar,
+        receiverUsername: activePartner.username,
+        type,
+        content,
+        audioDuration,
+      });
+      if (res.message) {
+        updateCurrentThreadMessages(activePartner.username, [res.message]);
+      }
+    } catch (error) {
+      const key = activePartner.username.toLowerCase();
+      const withoutOpt = (threadsRef.current[key] || []).filter((m) => m.id !== optId);
+      threadsRef.current[key] = withoutOpt;
+      if (activePartnerRef.current?.username.toLowerCase() === key) {
+        messagesRef.current = withoutOpt;
+        setMessages(withoutOpt);
+      }
+      throw error;
     }
   };
 
@@ -625,6 +741,26 @@ export default function App() {
           onOpenProfileEdit={() => setProfileEditOpen(true)}
           onLogout={handleLogout}
           onTabChange={setHubTab}
+          onTestNotifications={async () => {
+            try {
+              const token = await mobileNotifications.initialize(profile.username, true);
+              if (!token) {
+                Alert.alert("Notifications off", "Please allow notification permission in Android Settings.");
+                return;
+              }
+              const res = await uslyApi.testPushNotification(profile.username);
+              if (res.ok) {
+                Alert.alert(
+                  "Push sent!",
+                  "If you don't see it when the app is closed, disable Battery Optimization / enable Autostart for Usly in phone Settings."
+                );
+              } else {
+                Alert.alert("Push failed", res.error || "Server could not send Expo push notification.");
+              }
+            } catch (err: any) {
+              Alert.alert("Push test error", err?.message || "Could not test push notification.");
+            }
+          }}
         />
       )}
 

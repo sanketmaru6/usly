@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import {
+  Bell,
   Check,
   Clock,
   Heart,
@@ -45,6 +46,7 @@ interface Props {
   onOpenProfileEdit: () => void;
   onLogout: () => void;
   onTabChange?: (tab: HubTab) => void;
+  onTestNotifications?: () => Promise<void>;
 }
 
 function getRemainingTime48h(createdAt?: string) {
@@ -78,6 +80,7 @@ export default function ChatHubScreen({
   onOpenProfileEdit,
   onLogout,
   onTabChange,
+  onTestNotifications,
 }: Props) {
   const [activeTab, setActiveTab] = useState<HubTab>("chats");
   const [refreshing, setRefreshing] = useState(false);
@@ -288,6 +291,15 @@ export default function ChatHubScreen({
             <Settings size={18} color="#FFFFFF" />
             <Text style={styles.profileActionText}>Edit profile</Text>
           </TouchableOpacity>
+          {onTestNotifications && (
+            <TouchableOpacity
+              onPress={() => void onTestNotifications()}
+              style={[styles.profileAction, { marginTop: 10 }]}
+            >
+              <Bell size={18} color="#FF4B72" />
+              <Text style={styles.profileActionText}>Test push notification</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity onPress={onLogout} style={styles.profileLogout}>
             <LogOut size={18} color="#FB7185" />
             <Text style={styles.profileLogoutText}>Log out</Text>

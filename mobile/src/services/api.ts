@@ -42,6 +42,13 @@ export const uslyApi = {
     });
   },
 
+  async testPushNotification(username: string) {
+    return apiFetch<{ ok: boolean; error?: string; ticket?: any }>("/api/user/push-token", {
+      method: "PUT",
+      body: JSON.stringify({ username }),
+    });
+  },
+
   async searchUsers(query: string, excludeUsername: string) {
     const q = encodeURIComponent(query);
     const ex = encodeURIComponent(excludeUsername);
