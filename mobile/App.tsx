@@ -373,18 +373,38 @@ export default function App() {
     return () => unsub();
   }, [profile?.username, refreshHubData, updateCurrentThreadMessages]);
 
-  // Reconcile database-backed state when SSE is unavailable or handled by another server instance.
+  // Keep the open conversation fresh when an SSE event is missed across server instances.
+  useEffect(() => {
+    if (!profile?.username || !activePartner?.username) return;
+    let cancelled = false;
+    let requestInFlight = false;
+
+    const syncOpenConversation = async () => {
+      if (cancelled || requestInFlight || appStateRef.current !== "active") return;
+      requestInFlight = true;
+      try {
+        await loadMessages(activePartner.username);
+      } finally {
+        requestInFlight = false;
+      }
+    };
+
+    const timer = setInterval(syncOpenConversation, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [profile?.username, activePartner?.username, loadMessages]);
+
+  // Reconcile conversation previews and requests when SSE is unavailable.
   useEffect(() => {
     if (!profile?.username) return;
     const timer = setInterval(() => {
       if (appStateRef.current !== "active") return;
       void refreshHubData();
-      if (activePartnerRef.current) {
-        void loadMessages(activePartnerRef.current.username);
-      }
     }, 15000);
     return () => clearInterval(timer);
-  }, [profile?.username, refreshHubData, loadMessages]);
+  }, [profile?.username, refreshHubData]);
 
   // Search users live
   useEffect(() => {
