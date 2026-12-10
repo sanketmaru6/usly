@@ -27,12 +27,10 @@ import {
   Image as ImageIcon,
   Mic,
   Palette,
-  Phone,
   Play,
   Send,
   Smile,
   Square,
-  Video,
 } from "lucide-react-native";
 import { CHAT_THEMES } from "../constants/themes";
 import { getPingOptionFromContent, PingOption } from "../constants/lovePings";
@@ -48,7 +46,6 @@ interface Props {
   onBack: () => void;
   onOpenThemePicker: () => void;
   onOpenPingPicker: () => void;
-  onStartCall: (type: "audio" | "video") => void;
   onSendMessage: (
     type: MessageItem["type"],
     content: string,
@@ -69,7 +66,6 @@ export default function ChatRoomScreen({
   onBack,
   onOpenThemePicker,
   onOpenPingPicker,
-  onStartCall,
   onSendMessage,
   onReactMessage,
 }: Props) {
@@ -310,15 +306,6 @@ export default function ChatRoomScreen({
         </View>
 
         <View style={styles.headerActions}>
-          <TouchableOpacity onPress={() => onStartCall("audio")} style={styles.actionBtn}>
-            <Phone size={18} color="#FFFFFF" />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => onStartCall("video")}
-            style={[styles.actionBtn, { backgroundColor: theme.accentColor }]}
-          >
-            <Video size={18} color="#FFFFFF" />
-          </TouchableOpacity>
           <TouchableOpacity onPress={onOpenThemePicker} style={styles.actionBtn}>
             <Palette size={18} color="#FFFFFF" />
           </TouchableOpacity>

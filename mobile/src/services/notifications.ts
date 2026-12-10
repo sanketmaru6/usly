@@ -1,19 +1,10 @@
-import { Platform, Vibration } from "react-native";
+import { Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
 import * as Haptics from "expo-haptics";
 import Constants from "expo-constants";
 import { uslyApi } from "./api";
 import { getPingOptionFromContent } from "../constants/lovePings";
-
-let InCallManagerPkg: any = null;
-if (Constants.appOwnership !== "expo") {
-  try {
-    InCallManagerPkg =
-      require("react-native-incall-manager")?.default ??
-      require("react-native-incall-manager");
-  } catch {}
-}
 
 // Show notifications even when app is in foreground
 Notifications.setNotificationHandler({
@@ -28,23 +19,10 @@ Notifications.setNotificationHandler({
 
 class MobileNotificationService {
   private initialized = false;
-  private activeCallNotificationId: string | null = null;
-  private ringtoneActive = false;
 
   async initialize(username?: string, requestPermission = true): Promise<string | null> {
     if (!this.initialized) {
       if (Platform.OS === "android") {
-        // High-priority channel for incoming calls (lockscreen + vibration + sound)
-        await Notifications.setNotificationChannelAsync("calls", {
-          name: "Incoming Calls",
-          importance: Notifications.AndroidImportance.MAX,
-          vibrationPattern: [0, 500, 250, 500, 250, 500],
-          lightColor: "#FF4B72",
-          lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-          bypassDnd: true,
-          sound: "default",
-        });
-
         // High-priority channel for chat messages & love pings
         await Notifications.setNotificationChannelAsync("messages", {
           name: "Messages & Love Pings",
@@ -56,19 +34,6 @@ class MobileNotificationService {
         });
       }
 
-      // Interactive Answer / Decline buttons on incoming call notifications
-      await Notifications.setNotificationCategoryAsync("incoming_call", [
-        {
-          identifier: "ANSWER_CALL",
-          buttonTitle: "Answer",
-          options: { opensAppToForeground: true },
-        },
-        {
-          identifier: "DECLINE_CALL",
-          buttonTitle: "Decline",
-          options: { isDestructive: true, opensAppToForeground: false },
-        },
-      ]);
       this.initialized = true;
     }
 
@@ -99,7 +64,15 @@ class MobileNotificationService {
       return token;
     } catch (error) {
       console.warn("Push token registration failed:", error);
-      throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (/Firebase Messaging|Default FirebaseApp|googleServicesFile/i.test(message)) {
+        throw new Error(
+          "Push notifications need Firebase Android setup for com.usly.app. Add the Firebase google-services.json file and rebuild the APK. Messages will still sync when you open the app."
+        );
+      }
+      throw new Error(
+        "Could not register push notifications. Check your internet connection and notification permission, then try again."
+      );
     }
   }
 
@@ -146,64 +119,6 @@ class MobileNotificationService {
     }).catch((error) => {
       console.warn("Could not display message notification:", error);
     });
-  }
-
-  async startIncomingCallAlert(
-    callId: string,
-    callerName: string,
-    callerUsername: string,
-    callType: "audio" | "video"
-  ) {
-    if (this.ringtoneActive) return;
-    this.ringtoneActive = true;
-
-    try {
-      if (InCallManagerPkg?.startRingtone) {
-        InCallManagerPkg.startRingtone("_DEFAULT_", [500, 1000], "default", 30);
-      } else {
-        Vibration.vibrate([0, 500, 300, 500], true);
-      }
-    } catch {
-      Vibration.vibrate([0, 500, 300, 500], true);
-    }
-
-    try {
-      this.activeCallNotificationId = await Notifications.scheduleNotificationAsync({
-        content: {
-          title: callType === "audio" ? "📞 Incoming Voice Call" : "📹 Incoming HD Video Call",
-          body: `${callerName} (@${callerUsername}) is calling you on Usly`,
-          sound: "default",
-          categoryIdentifier: "incoming_call",
-          sticky: true,
-          data: {
-            kind: "incoming_call",
-            callId,
-            callerUsername,
-            callerName,
-            type: callType,
-          },
-          ...(Platform.OS === "android" ? { channelId: "calls" } : {}),
-        },
-        trigger: null,
-      });
-    } catch (error) {
-      console.warn("Could not display incoming-call notification:", error);
-    }
-  }
-
-  async stopIncomingCallAlert() {
-    this.ringtoneActive = false;
-    try {
-      InCallManagerPkg?.stopRingtone?.();
-    } catch {}
-    try {
-      Vibration.cancel();
-    } catch {}
-
-    if (this.activeCallNotificationId) {
-      await Notifications.dismissNotificationAsync(this.activeCallNotificationId).catch(() => {});
-      this.activeCallNotificationId = null;
-    }
   }
 
   async triggerLoveHaptic() {

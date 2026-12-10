@@ -5,8 +5,6 @@ import { useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import {
   Heart,
-  Video,
-  Phone,
   Search,
   UserPlus,
   Users,
@@ -21,9 +19,6 @@ import {
   Clock,
   Palette,
 } from "lucide-react";
-import CallModal from "@/components/Call/CallModal";
-import IncomingCallAlert from "@/components/Call/IncomingCallAlert";
-import CallHistoryList from "@/components/Call/CallHistoryList";
 import NotificationToast from "@/components/UI/NotificationToast";
 import ProfileEditModal from "@/components/UI/ProfileEditModal";
 import HeartEffect from "@/components/UI/HeartEffect";
@@ -225,7 +220,7 @@ export default function ChatPage() {
   const [activeToast, setActiveToast] = useState<ToastNotification | null>(null);
 
   // Sidebar navigation & lists
-  const [activeTab, setActiveTab] = useState<"messages" | "calls" | "requests" | "search">("messages");
+  const [activeTab, setActiveTab] = useState<"messages" | "requests" | "search">("messages");
   const [contacts, setContacts] = useState<UserContact[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<IncomingRequest[]>([]);
 
@@ -280,30 +275,9 @@ export default function ChatPage() {
   const [isShaking, setIsShaking] = useState(false);
   const [dbStatus, setDbStatus] = useState<{ isConnected: boolean; error?: string }>({ isConnected: false });
 
-  // WebRTC Calling
-  const [activeCall, setActiveCall] = useState<{
-    callId: string;
-    isCaller: boolean;
-    type: "audio" | "video";
-    partnerName?: string;
-    partnerUsername?: string;
-    partnerAvatar?: string;
-  } | null>(null);
-
-  const [incomingCall, setIncomingCall] = useState<{
-    callId: string;
-    callerName: string;
-    callerUsername: string;
-    callerAvatar?: string;
-    type: "audio" | "video";
-  } | null>(null);
-
   // Synchronization refs for stable SSE and async event handlers without connection churn
   const selectedUserRef = useRef(selectedUser);
   useEffect(() => { selectedUserRef.current = selectedUser; }, [selectedUser]);
-
-  const activeCallRef = useRef(activeCall);
-  useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
 
   const currentUserRef = useRef(currentUser);
   useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
@@ -311,41 +285,8 @@ export default function ChatPage() {
   const contactsRef = useRef(contacts);
   useEffect(() => { contactsRef.current = contacts; }, [contacts]);
 
-  // Track active ringing callId to strictly prevent duplicate notifications / double rings
-  const ringingCallIdRef = useRef<string | null>(null);
   // Track if user explicitly closed the chat so auto-select doesn't re-open it on mobile
   const userDismissedChatRef = useRef<boolean>(false);
-
-  // Single unified incoming call handler — guarantees notification fires ONLY ONCE
-  const handleIncomingCallDetected = (call: {
-    callId: string;
-    callerName: string;
-    callerUsername: string;
-    callerAvatar?: string;
-    type?: "audio" | "video";
-  }) => {
-    if (activeCallRef.current || ringingCallIdRef.current === call.callId) {
-      return;
-    }
-    ringingCallIdRef.current = call.callId;
-
-    setIncomingCall({
-      callId: call.callId,
-      callerName: call.callerName,
-      callerUsername: call.callerUsername,
-      callerAvatar: call.callerAvatar,
-      type: call.type || "video",
-    });
-
-    notificationService.notifyIncomingCall(
-      call.callerName,
-      call.callerUsername,
-      call.type || "video",
-      call.callerAvatar,
-      undefined,
-      call.callId
-    );
-  };
 
   // Unified contact selection: synchronously sets selectedUser, switches tab,
   // clears unread count, and loads cached messages immediately with zero flash
@@ -723,17 +664,6 @@ export default function ChatPage() {
     };
   }, [selectedUser]);
 
-  // Safety net: stop ALL call alerts & notifications whenever incomingCall or activeCall clears (any path)
-  useEffect(() => {
-    if (!incomingCall && !activeCall) {
-      ringingCallIdRef.current = null;
-      notificationService.stopRingtone();
-      setActiveToast((prev) => (prev?.type === "call" ? null : prev));
-    } else if (incomingCall) {
-      ringingCallIdRef.current = incomingCall.callId;
-    }
-  }, [incomingCall, activeCall]);
-
   // 3. Real-time EventSource Stream + Polling Fallback with Auto-Reconnect
   useEffect(() => {
     if (!currentUser) return;
@@ -813,41 +743,6 @@ export default function ChatPage() {
           }, reconnectDelay);
         };
 
-        // Instant Incoming Call Detection (< 20ms)
-        eventSource.addEventListener("call", (e) => {
-          try {
-            const data = JSON.parse(e.data);
-            const call = data.call;
-            if (
-              call &&
-              call.receiverUsername.toLowerCase() === currentUser.username.toLowerCase() &&
-              call.status === "ringing"
-            ) {
-              handleIncomingCallDetected(call);
-            } else if (
-              !call ||
-              call.status === "ended" ||
-              call.status === "declined" ||
-              call.status === "missed"
-            ) {
-              ringingCallIdRef.current = null;
-              setIncomingCall(null);
-              setActiveToast((prev) => (prev?.type === "call" ? null : prev));
-              notificationService.stopRingtone();
-            }
-          } catch {}
-        });
-
-        eventSource.addEventListener("call_ended", () => {
-          try {
-            ringingCallIdRef.current = null;
-            setIncomingCall(null);
-            setActiveCall(null);
-            setActiveToast((prev) => (prev?.type === "call" ? null : prev));
-            notificationService.stopRingtone();
-          } catch {}
-        });
-
         // Instant Message Reception
         eventSource.addEventListener("message", (e) => {
           try {
@@ -859,14 +754,9 @@ export default function ChatPage() {
             refreshConversations();
 
             const curSelected = selectedUserRef.current;
-            const curActiveCall = activeCallRef.current;
-
             if (senderUname !== currentUser.username.toLowerCase()) {
-              const isInCallWithSender =
-                curActiveCall && curActiveCall.partnerUsername?.toLowerCase() === senderUname;
               const isCurrentChatOpen =
-                (curSelected && curSelected.username.toLowerCase() === senderUname) ||
-                isInCallWithSender;
+                curSelected && curSelected.username.toLowerCase() === senderUname;
 
               let preview = msg.content || "";
               if (msg.type === "love_ping") {
@@ -918,18 +808,16 @@ export default function ChatPage() {
               });
 
               if (isCurrentChatOpen) {
-                if (!isInCallWithSender) {
-                  soundFX.playChatSound();
-                  if (isLoveMessage(msg.content, msg.type)) {
-                    const ping = getPingOptionFromContent(msg.content);
-                    setPingEmojis(ping.emojis);
-                    setTriggerHeart(Date.now());
-                  }
-                  if (msg.type === "love_ping") {
-                    soundFX.playLovePing();
-                    setIsShaking(true);
-                    setTimeout(() => setIsShaking(false), 800);
-                  }
+                soundFX.playChatSound();
+                if (isLoveMessage(msg.content, msg.type)) {
+                  const ping = getPingOptionFromContent(msg.content);
+                  setPingEmojis(ping.emojis);
+                  setTriggerHeart(Date.now());
+                }
+                if (msg.type === "love_ping") {
+                  soundFX.playLovePing();
+                  setIsShaking(true);
+                  setTimeout(() => setIsShaking(false), 800);
                 }
               } else {
                 // Trigger system notification, chime, and top toast
@@ -1122,28 +1010,6 @@ export default function ChatPage() {
           }
         }
 
-        // 3. Fallback check for Incoming Calls (in case SSE missed it)
-        if (!activeCallRef.current) {
-          const callRes = await fetch(`/api/calls/signal?username=${currentUser.username}`);
-          if (callRes.ok) {
-            const callData = await callRes.json();
-            if (
-              callData.activeCall &&
-              callData.activeCall.receiverUsername.toLowerCase() === currentUser.username.toLowerCase() &&
-              callData.activeCall.status === "ringing"
-            ) {
-              handleIncomingCallDetected(callData.activeCall);
-            } else if (!callData.activeCall || callData.activeCall.status !== "ringing") {
-              // Caller hung up / call ended — stop ringtone immediately and dismiss alert & toast
-              if (ringingCallIdRef.current || incomingCall) {
-                ringingCallIdRef.current = null;
-                setIncomingCall(null);
-                setActiveToast((prev) => (prev?.type === "call" ? null : prev));
-                notificationService.stopRingtone();
-              }
-            }
-          }
-        }
       } catch (err) {
         console.error("Polling error:", err);
       }
@@ -1499,131 +1365,6 @@ export default function ChatPage() {
     } catch (e) {}
   };
 
-  // WebRTC Video Call — ring receiver IMMEDIATELY, negotiate SDP after
-  const handleStartVideoCall = async (overridePartner?: UserContact) => {
-    const partner = overridePartner || selectedUser;
-    if (!currentUser || !partner) return;
-    const callId = "call_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
-
-    // 🔔 Step 1: Send ringing signal INSTANTLY with keepalive
-    fetch("/api/calls/signal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "initiate",
-        callId,
-        callerUsername: currentUser.username,
-        callerName: currentUser.name,
-        callerAvatar: currentUser.avatar,
-        receiverUsername: partner.username,
-        type: "video",
-      }),
-      keepalive: true,
-    }).catch((e) => console.error("Failed to initiate call signal:", e));
-
-    // Step 2: Mount the CallModal immediately
-    setActiveCall({
-      callId,
-      isCaller: true,
-      type: "video",
-      partnerName: partner.name,
-      partnerUsername: partner.username,
-      partnerAvatar: partner.avatar,
-    });
-  };
-
-  // WebRTC Audio Call — same instant-ring approach
-  const handleStartAudioCall = async (overridePartner?: UserContact) => {
-    const partner = overridePartner || selectedUser;
-    if (!currentUser || !partner) return;
-    const callId = "call_" + Date.now() + "_" + Math.random().toString(36).substring(2, 7);
-
-    fetch("/api/calls/signal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "initiate",
-        callId,
-        callerUsername: currentUser.username,
-        callerName: currentUser.name,
-        callerAvatar: currentUser.avatar,
-        receiverUsername: partner.username,
-        type: "audio",
-      }),
-      keepalive: true,
-    }).catch((e) => console.error("Failed to initiate audio call signal:", e));
-
-    setActiveCall({
-      callId,
-      isCaller: true,
-      type: "audio",
-      partnerName: partner.name,
-      partnerUsername: partner.username,
-      partnerAvatar: partner.avatar,
-    });
-  };
-
-  // Answer incoming call
-  const handleAcceptCall = () => {
-    if (!incomingCall) return;
-    const currentIncoming = incomingCall;
-    ringingCallIdRef.current = null;
-    notificationService.stopRingtone();
-    setActiveToast(null);
-
-    // Notify backend immediately that receiver accepted
-    fetch("/api/calls/signal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "accept", callId: currentIncoming.callId }),
-      keepalive: true,
-    }).catch(() => {});
-
-    const matchedContact = contacts.find(
-      (c) => c.username.toLowerCase() === currentIncoming.callerUsername.toLowerCase()
-    );
-    const partnerName =
-      currentIncoming.callerName || matchedContact?.name || currentIncoming.callerUsername;
-    const partnerAvatar =
-      currentIncoming.callerAvatar ||
-      matchedContact?.avatar ||
-      `https://api.dicebear.com/7.x/avataaars/svg?seed=${currentIncoming.callerUsername}`;
-
-    const callerContact: UserContact = {
-      username: currentIncoming.callerUsername,
-      name: partnerName,
-      avatar: partnerAvatar,
-      status: "online" as const,
-    };
-
-    handleSelectContact(callerContact);
-    setActiveCall({
-      callId: currentIncoming.callId,
-      isCaller: false,
-      type: currentIncoming.type,
-      partnerName,
-      partnerUsername: currentIncoming.callerUsername,
-      partnerAvatar,
-    });
-    setIncomingCall(null);
-  };
-
-  // Decline incoming call
-  const handleDeclineCall = async () => {
-    if (!incomingCall) return;
-    ringingCallIdRef.current = null;
-    notificationService.stopRingtone();
-    setActiveToast(null);
-    try {
-      await fetch("/api/calls/signal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "decline", callId: incomingCall.callId }),
-      });
-    } catch (e) {}
-    setIncomingCall(null);
-  };
-
   // Save edited profile
   const handleSaveProfile = async (updated: {
     username: string;
@@ -1737,7 +1478,7 @@ export default function ChatPage() {
             </div>
           </div>
 
-          {/* Navigation Tabs: Chats, Calls, Requests, Search */}
+          {/* Navigation Tabs: Chats, Requests, Search */}
           <div className="flex border-b border-white/10 px-1 pt-1.5 bg-black/20">
             <button
               onClick={() => setActiveTab("messages")}
@@ -1749,18 +1490,6 @@ export default function ChatPage() {
             >
               <MessageCircle className="w-3.5 h-3.5" />
               <span>Chats</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab("calls")}
-              className={`flex-1 py-2 text-[11px] sm:text-xs font-bold text-center border-b-2 transition flex items-center justify-center space-x-1 ${
-                activeTab === "calls"
-                  ? "border-usly-pink text-white"
-                  : "border-transparent text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              <Video className="w-3.5 h-3.5" />
-              <span>Calls</span>
             </button>
 
             <button
@@ -1803,7 +1532,7 @@ export default function ChatPage() {
                     <div className="text-3xl animate-float">💌</div>
                     <h4 className="text-xs font-bold text-white">No Active Chats Yet</h4>
                     <p className="text-[11px] text-zinc-300 leading-relaxed max-w-xs mx-auto">
-                      Explore users and send connection requests. Once accepted, private chat and HD video calls will start here!
+                      Explore users and send connection requests. Once accepted, you can chat here!
                     </p>
                     <button
                       onClick={() => setActiveTab("search")}
@@ -1966,36 +1695,6 @@ export default function ChatPage() {
                 </div>
               )}
             </div>
-          )}
-
-          {/* TAB: CALLS HISTORY */}
-          {activeTab === "calls" && currentUser && (
-            <CallHistoryList
-              currentUsername={currentUser.username}
-              onStartCall={(partner, type) => {
-                const targetContact: UserContact = contacts.find((c) => c.username.toLowerCase() === partner.username.toLowerCase()) || {
-                  username: partner.username,
-                  name: partner.name,
-                  avatar: partner.avatar,
-                  status: "online",
-                };
-                handleSelectContact(targetContact);
-                if (type === "video") {
-                  handleStartVideoCall(targetContact);
-                } else {
-                  handleStartAudioCall(targetContact);
-                }
-              }}
-              onSelectChat={(partner) => {
-                const targetContact: UserContact = contacts.find((c) => c.username.toLowerCase() === partner.username.toLowerCase()) || {
-                  username: partner.username,
-                  name: partner.name,
-                  avatar: partner.avatar,
-                  status: "online",
-                };
-                handleSelectContact(targetContact);
-              }}
-            />
           )}
 
           {/* TAB 2: INCOMING REQUESTS */}
@@ -2217,16 +1916,6 @@ export default function ChatPage() {
                                     <MessageCircle className="w-3.5 h-3.5" />
                                     <span>Chat</span>
                                   </button>
-                                  <button
-                                    onClick={() => {
-                                      handleSelectContact(user);
-                                      handleStartVideoCall(user);
-                                    }}
-                                    title="Start video call"
-                                    className="p-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 text-xs font-bold transition"
-                                  >
-                                    <Video className="w-3.5 h-3.5" />
-                                  </button>
                                 </>
                               ) : incomingReq ? (
                                 <button
@@ -2330,7 +2019,7 @@ export default function ChatPage() {
                   </div>
                 </div>
 
-                {/* Instagram Call & Action Controls */}
+                {/* Chat Actions */}
                 <div className="flex items-center space-x-1 sm:space-x-2 flex-shrink-0">
                   {/* Instagram Theme Switcher Button */}
                   <button
@@ -2342,24 +2031,6 @@ export default function ChatPage() {
                     <span className="text-xs font-semibold hidden md:inline">Theme</span>
                   </button>
 
-                  {/* Audio Call */}
-                  <button
-                    onClick={() => handleStartAudioCall()}
-                    className="p-2 sm:p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 hover:text-white transition shadow-sm active:scale-90 flex items-center justify-center"
-                    title="Start Voice Call"
-                  >
-                    <Phone className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-                  </button>
-
-                  {/* Video Call */}
-                  <button
-                    onClick={() => handleStartVideoCall()}
-                    className="p-2 sm:px-3.5 sm:py-2 rounded-full bg-gradient-love hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-pink-500/30 transition active:scale-90 flex items-center space-x-1"
-                    title="Start HD Video Call"
-                  >
-                    <Video className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-                    <span className="hidden sm:inline">Call</span>
-                  </button>
                 </div>
               </div>
 
@@ -2395,7 +2066,7 @@ export default function ChatPage() {
               </div>
               <h2 className="text-xl sm:text-2xl font-black text-white">Your Direct Messages</h2>
               <p className="text-xs sm:text-sm text-zinc-400 max-w-sm">
-                Search for a user to send a request, accept requests, and start 1-on-1 private messaging and HD video calls.
+                Search for a user to send a request, accept requests, and start private messaging.
               </p>
               <button
                 onClick={() => setActiveTab("search")}
@@ -2408,41 +2079,6 @@ export default function ChatPage() {
           )}
         </section>
       </div>
-
-      {/* WebRTC Video / Voice Call Overlay */}
-      {activeCall && (
-        <CallModal
-          callId={activeCall.callId}
-          isCaller={activeCall.isCaller}
-          callType={activeCall.type}
-          myUsername={currentUser.username}
-          myName={currentUser.name}
-          myAvatar={currentUser.avatar}
-          partnerName={activeCall.partnerName || selectedUser?.name || "Partner"}
-          partnerUsername={activeCall.partnerUsername || selectedUser?.username || "partner"}
-          onEndCall={() => {
-            setActiveCall(null);
-            setIncomingCall(null);
-            setActiveToast(null);
-            ringingCallIdRef.current = null;
-            notificationService.stopRingtone();
-          }}
-          onTriggerFloatingHeart={() => setTriggerHeart(Date.now())}
-        />
-      )}
-
-      {/* Incoming Call Ringing Alert */}
-      {incomingCall && !activeCall && (
-        <IncomingCallAlert
-          key={incomingCall.callId}
-          callerName={incomingCall.callerName}
-          callerUsername={incomingCall.callerUsername}
-          callerAvatar={incomingCall.callerAvatar}
-          callType={incomingCall.type}
-          onAccept={handleAcceptCall}
-          onDecline={handleDeclineCall}
-        />
-      )}
 
       {/* In-App Floating Toast Notification */}
       <NotificationToast

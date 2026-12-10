@@ -12,6 +12,7 @@ local.properties
 *.hprof
 .cxx/
 gradle/gradle-daemon-jvm.properties
+app/google-services.json
 
 # generated inline modules
 app/src/main/java/inline/

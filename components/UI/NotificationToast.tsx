@@ -60,7 +60,6 @@ export default function NotificationToast({
     if (notification.type === "image") return { icon: "📷", text: "Sent a photo", color: "text-sky-300" };
     if (notification.type === "voice") return { icon: "🎤", text: "Voice whisper...", color: "text-purple-300" };
     if (notification.type === "sticker") return { icon: "✨", text: "Sent a sticker", color: "text-yellow-300" };
-    if (notification.type === "call") return { icon: "📞", text: "Incoming call...", color: "text-emerald-300" };
     return { icon: null, text: notification.content, color: "text-zinc-200" };
   };
 

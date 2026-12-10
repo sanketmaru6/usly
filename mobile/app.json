@@ -15,17 +15,17 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.usly.app",
       "infoPlist": {
-        "NSCameraUsageDescription": "Usly needs camera access for HD 1-on-1 video calls.",
+        "NSCameraUsageDescription": "Usly needs camera access when you take a photo to share in chat.",
         "NSMicrophoneUsageDescription": "Usly needs microphone access for voice notes and HD calls.",
         "UIBackgroundModes": [
           "audio",
-          "voip",
           "remote-notification"
         ]
       }
     },
     "android": {
       "package": "com.usly.app",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#090410"
@@ -39,7 +39,6 @@
         "android.permission.VIBRATE",
         "android.permission.WAKE_LOCK",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ]

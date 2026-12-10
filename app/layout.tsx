@@ -6,8 +6,8 @@ import { Providers } from "@/components/Providers";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Usly - Private Chat & Video Calling",
-  description: "Direct real-time messaging, voice notes, and 1-on-1 HD video/audio calling.",
+  title: "Usly - Private Chat",
+  description: "Direct real-time messaging and voice notes.",
 };
 
 export const viewport: Viewport = {

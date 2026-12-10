@@ -42,45 +42,12 @@ export interface MessageItem {
   createdAt: string;
 }
 
-export interface CallSignalData {
-  callId: string;
-  callerId?: string;
-  callerName: string;
-  callerUsername: string;
-  callerAvatar?: string;
-  receiverId?: string;
-  receiverUsername: string;
-  type: "audio" | "video";
-  status: "ringing" | "accepted" | "declined" | "ended" | "missed";
-  durationSeconds?: number;
-  offer?: any;
-  answer?: any;
-  callerCandidates?: any[];
-  receiverCandidates?: any[];
-  lastReaction?: { emoji: string; timestamp: number };
-  updatedAt?: number;
-}
-
-export interface CallHistoryItem {
-  callId: string;
-  callerUsername: string;
-  callerName: string;
-  callerAvatar?: string;
-  receiverUsername: string;
-  receiverName?: string;
-  type: "audio" | "video";
-  status: "ringing" | "accepted" | "declined" | "ended" | "missed";
-  durationSeconds?: number;
-  startedAt?: string;
-  createdAt?: string;
-}
-
 export interface ToastNotification {
   id: string;
   senderName: string;
   senderUsername: string;
   senderAvatar: string;
   content: string;
-  type: "text" | "voice" | "image" | "love_ping" | "sticker" | "call";
+  type: "text" | "voice" | "image" | "love_ping" | "sticker";
   timestamp: number;
 }

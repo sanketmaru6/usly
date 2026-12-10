@@ -223,7 +223,7 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
 
         <View style={styles.pill}>
           <Sparkles size={13} color={USLY_COLORS.pink} />
-          <Text style={styles.pillText}>Private 1-on-1 Chat & HD Video Calling</Text>
+          <Text style={styles.pillText}>Private 1-on-1 Chat</Text>
         </View>
 
         <Text style={styles.heading}>

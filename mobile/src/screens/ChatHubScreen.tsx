@@ -17,39 +17,27 @@ import {
   Heart,
   LogOut,
   MessageCircle,
-  Phone,
-  PhoneIncoming,
-  PhoneMissed,
-  PhoneOutgoing,
   Search,
   Settings,
   User,
   UserPlus,
   Users,
-  Video,
   X,
 } from "lucide-react-native";
 import { USLY_COLORS } from "../constants/config";
-import {
-  CallHistoryItem,
-  IncomingRequest,
-  UserContact,
-  UserProfile,
-} from "../types";
+import { IncomingRequest, UserContact, UserProfile } from "../types";
 
-type HubTab = "chats" | "requests" | "calls" | "search" | "profile";
+type HubTab = "chats" | "requests" | "search" | "profile";
 
 interface Props {
   profile: UserProfile;
   streamConnected: boolean;
   conversations: UserContact[];
   requests: IncomingRequest[];
-  callHistory: CallHistoryItem[];
   searchResults: UserContact[];
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onOpenChat: (contact: UserContact) => void;
-  onStartCall: (contact: UserContact, type: "audio" | "video") => void;
   onAcceptRequest: (req: IncomingRequest) => void;
   onDeclineRequest: (req: IncomingRequest) => void;
   onSendRequest: (target: UserContact) => void;
@@ -78,12 +66,10 @@ export default function ChatHubScreen({
   streamConnected,
   conversations,
   requests,
-  callHistory,
   searchResults,
   searchQuery,
   onSearchChange,
   onOpenChat,
-  onStartCall,
   onAcceptRequest,
   onDeclineRequest,
   onSendRequest,
@@ -169,20 +155,6 @@ export default function ChatHubScreen({
                   {item.lastMessage || `@${item.username} • Tap to chat`}
                 </Text>
               </View>
-              <View style={styles.contactBtns}>
-                <TouchableOpacity
-                  onPress={() => onStartCall(item, "audio")}
-                  style={styles.miniCallBtn}
-                >
-                  <Phone size={16} color="#E4E4E7" />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => onStartCall(item, "video")}
-                  style={styles.miniVideoBtn}
-                >
-                  <Video size={16} color="#FFFFFF" />
-                </TouchableOpacity>
-              </View>
             </TouchableOpacity>
           )}
         />
@@ -240,74 +212,6 @@ export default function ChatHubScreen({
                     <View style={[styles.progressFill, { width: `${timer.percent}%` }]} />
                   </View>
                 </View>
-              </View>
-            );
-          }}
-        />
-      )}
-
-      {activeTab === "calls" && (
-        <FlatList
-          data={callHistory}
-          keyExtractor={(item, idx) => item.callId || String(idx)}
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={USLY_COLORS.pink} />
-          }
-          contentContainerStyle={styles.listContent}
-          ListEmptyComponent={
-            <View style={styles.emptyBox}>
-              <Phone size={34} color="#A1A1AA" />
-              <Text style={styles.emptyTitle}>No Call History</Text>
-              <Text style={styles.emptySub}>
-                Your HD video and voice calls will show up here.
-              </Text>
-            </View>
-          }
-          renderItem={({ item }) => {
-            const isOutgoing = item.callerUsername?.toLowerCase() === profile.username;
-            const partnerUname = isOutgoing ? item.receiverUsername : item.callerUsername;
-            const partnerName = isOutgoing
-              ? item.receiverName || partnerUname
-              : item.callerName || partnerUname;
-            const isMissed = item.status === "missed" || item.status === "declined";
-            return (
-              <View style={styles.contactCard}>
-                <View style={styles.callIconWrap}>
-                  {isMissed ? (
-                    <PhoneMissed size={18} color="#FB7185" />
-                  ) : isOutgoing ? (
-                    <PhoneOutgoing size={18} color="#22C55E" />
-                  ) : (
-                    <PhoneIncoming size={18} color="#38BDF8" />
-                  )}
-                </View>
-                <View style={styles.contactInfo}>
-                  <Text style={styles.contactName}>{partnerName}</Text>
-                  <Text style={styles.contactLast}>
-                    {item.type === "video" ? "HD Video" : "Voice"} • {item.status}
-                    {item.durationSeconds ? ` • ${item.durationSeconds}s` : ""}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() =>
-                    onStartCall(
-                      {
-                        username: partnerUname,
-                        name: partnerName,
-                        avatar: `https://api.dicebear.com/7.x/big-ears/png?seed=${partnerUname}`,
-                        status: "online",
-                      },
-                      item.type
-                    )
-                  }
-                  style={styles.miniVideoBtn}
-                >
-                  {item.type === "video" ? (
-                    <Video size={16} color="#FFFFFF" />
-                  ) : (
-                    <Phone size={16} color="#FFFFFF" />
-                  )}
-                </TouchableOpacity>
               </View>
             );
           }}
@@ -407,18 +311,6 @@ export default function ChatHubScreen({
           />
           <Text style={[styles.tabText, activeTab === "requests" && styles.tabTextActive]}>
             Requests{requests.length > 0 ? ` (${requests.length})` : ""}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={() => setActiveTab("calls")}
-          style={[styles.tab, activeTab === "calls" && styles.tabActive]}
-        >
-          <Phone
-            size={18}
-            color={activeTab === "calls" ? USLY_COLORS.pink : "#A1A1AA"}
-          />
-          <Text style={[styles.tabText, activeTab === "calls" && styles.tabTextActive]}>
-            Calls
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
@@ -641,26 +533,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 2,
   },
-  contactBtns: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  miniCallBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: USLY_COLORS.surface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  miniVideoBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: USLY_COLORS.pink,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   reqCard: {
     backgroundColor: USLY_COLORS.card,
     borderRadius: 20,
@@ -712,15 +584,6 @@ const styles = StyleSheet.create({
   progressFill: {
     height: "100%",
     backgroundColor: USLY_COLORS.pink,
-  },
-  callIconWrap: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: USLY_COLORS.surface,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12,
   },
   searchWrap: {
     flex: 1,

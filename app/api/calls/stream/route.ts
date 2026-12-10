@@ -6,7 +6,6 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const username = searchParams.get("username")?.toLowerCase().trim();
-  const callId = searchParams.get("callId");
 
   const encoder = new TextEncoder();
 
@@ -32,32 +31,9 @@ export async function GET(req: NextRequest) {
           status: "online",
         });
 
-        const active = signalingStore.findActiveCallForUser(username);
-        if (active) {
-          sendEvent("call", { type: "active_call", call: active });
-        }
-      }
-
-      if (callId) {
-        const call = signalingStore.getCall(callId);
-        if (call) {
-          sendEvent("call_update", call);
-        }
       }
 
       // Event listeners
-      const onUserCall = (data: any) => {
-        sendEvent("call", data);
-      };
-
-      const onCallUpdate = (call: any) => {
-        sendEvent("call_update", call);
-      };
-
-      const onCandidate = (candData: any) => {
-        sendEvent("candidate", candData);
-      };
-
       const onMessage = (msg: any) => {
         sendEvent("message", msg);
       };
@@ -71,17 +47,11 @@ export async function GET(req: NextRequest) {
       };
 
       if (username) {
-        signalingEmitter.on("call:" + username, onUserCall);
         signalingEmitter.on("message:" + username, onMessage);
         signalingEmitter.on("message_sent:" + username, onMessage);
         signalingEmitter.on("message_reaction:" + username, onMessageReaction);
         signalingEmitter.on("request:" + username, onRequest);
         signalingEmitter.on("request_update:" + username, onRequest);
-      }
-
-      if (callId) {
-        signalingEmitter.on("call_update:" + callId, onCallUpdate);
-        signalingEmitter.on("candidate:" + callId, onCandidate);
       }
 
       // Keepalive heartbeat
@@ -93,16 +63,11 @@ export async function GET(req: NextRequest) {
       req.signal.addEventListener("abort", () => {
         clearInterval(heartbeat);
         if (username) {
-          signalingEmitter.off("call:" + username, onUserCall);
           signalingEmitter.off("message:" + username, onMessage);
           signalingEmitter.off("message_sent:" + username, onMessage);
           signalingEmitter.off("message_reaction:" + username, onMessageReaction);
           signalingEmitter.off("request:" + username, onRequest);
           signalingEmitter.off("request_update:" + username, onRequest);
-        }
-        if (callId) {
-          signalingEmitter.off("call_update:" + callId, onCallUpdate);
-          signalingEmitter.off("candidate:" + callId, onCandidate);
         }
         try {
           controller.close();

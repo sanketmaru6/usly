@@ -1,7 +1,5 @@
 import { getApiBaseUrl } from "../constants/config";
 import {
-  CallHistoryItem,
-  CallSignalData,
   IncomingRequest,
   MessageItem,
   UserContact,
@@ -126,33 +124,6 @@ export const uslyApi = {
     });
   },
 
-  // ── WebRTC Signaling & Call History ──
-  async sendCallSignal(payload: Record<string, any>) {
-    return apiFetch<{ success: boolean; callId?: string; call?: CallSignalData }>(
-      "/api/calls/signal",
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }
-    );
-  },
-
-  async getCallState(params: { callId?: string; username?: string }) {
-    const qs = new URLSearchParams();
-    if (params.callId) qs.set("callId", params.callId);
-    if (params.username) qs.set("username", params.username);
-    return apiFetch<{
-      call?: CallSignalData | null;
-      activeCall?: CallSignalData | null;
-    }>(
-      `/api/calls/signal?${qs.toString()}`
-    );
-  },
-
-  async getCallHistory(username: string) {
-    const u = encodeURIComponent(username);
-    return apiFetch<{ history: CallHistoryItem[] }>(`/api/calls/history?username=${u}`);
-  },
 };
 
 export type StreamEvent =
@@ -161,8 +132,6 @@ export type StreamEvent =
   | { type: "message_reaction"; messageId: string; user: string; emoji: string }
   | { type: "new_request"; request: IncomingRequest }
   | { type: "request_accepted"; request: any }
-  | { type: "call_signal"; call: CallSignalData }
-  | { type: "call_reaction"; callId: string; emoji: string }
   | { type: string; [key: string]: any };
 
 /**
@@ -213,18 +182,7 @@ export function subscribeToUserStream(
             if (!data) continue;
             try {
               const parsed = JSON.parse(data);
-              if (
-                parsed?.type === "incoming_call" ||
-                parsed?.type === "active_call" ||
-                parsed?.type === "call_update" ||
-                parsed?.type === "call_ended"
-              ) {
-                onEvent({ ...parsed, type: "call_signal", call: parsed.call });
-              } else if (parsed?.call && parsed?.status) {
-                onEvent({ type: "call_signal", call: parsed.call });
-              } else if (parsed?.callId && parsed?.callerUsername && parsed?.receiverUsername && parsed?.status) {
-                onEvent({ type: "call_signal", call: parsed });
-              } else if (parsed?.id && parsed?.senderUsername && parsed?.receiverUsername && parsed?.content !== undefined) {
+              if (parsed?.id && parsed?.senderUsername && parsed?.receiverUsername && parsed?.content !== undefined) {
                 onEvent({ type: "new_message", message: parsed });
               } else if (parsed?.id && parsed?.senderUsername && parsed?.receiverUsername && parsed?.status) {
                 onEvent({

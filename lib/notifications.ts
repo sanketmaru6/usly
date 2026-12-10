@@ -8,19 +8,15 @@ export interface ToastNotification {
   senderUsername: string;
   senderAvatar: string;
   content: string;
-  type: "text" | "voice" | "image" | "love_ping" | "sticker" | "call";
+  type: "text" | "voice" | "image" | "love_ping" | "sticker";
   timestamp: number;
 }
 
 class NotificationService {
   private hasRequestedPermission = false;
   private originalTitle = typeof document !== "undefined" ? document.title : "Usly";
-  private titleBlinkInterval: NodeJS.Timeout | null = null;
-  private ringtoneStopper: (() => void) | null = null;
-  private vibrationInterval: NodeJS.Timeout | null = null;
-  // Track active call system notification so we can close it on answer/decline
-  private activeCallNotification: Notification | null = null;
-  private activeRingingCallId: string | null = null;
+  private titleBlinkInterval: ReturnType<typeof setInterval> | null = null;
+  private titleResetTimeout: ReturnType<typeof setTimeout> | null = null;
 
   // Request browser notification permissions
   async requestPermission(): Promise<boolean> {
@@ -98,137 +94,6 @@ class NotificationService {
     }
   }
 
-  // Show Incoming Call Notification with Continuous Ringtone
-  notifyIncomingCall(
-    callerName: string,
-    callerUsername: string,
-    callType: "audio" | "video",
-    callerAvatar?: string,
-    onAnswer?: () => void,
-    callId?: string
-  ) {
-    // Deduplication: If already ringing for this call session, NEVER trigger a 2nd time!
-    if (callId && this.activeRingingCallId === callId) {
-      return;
-    }
-    if (callId) {
-      this.activeRingingCallId = callId;
-    }
-
-    // Stop any previous call notification/ringtone first
-    this.stopRingtone(false); // Don't clear activeRingingCallId during internal re-init
-
-    // 1. Start continuous audio ringtone
-    this.ringtoneStopper = soundFX.playRingtone();
-
-    // 2. Mobile Continuous Vibration (repeating pattern like WhatsApp)
-    this.startRepeatingVibration();
-
-    // 3. Tab title flash
-    this.flashTitle(`📞 ${callerName} is calling...`);
-
-    // 4. System Browser Notification (persistent - requireInteraction)
-    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
-      try {
-        // Close any existing call notification first
-        if (this.activeCallNotification) {
-          this.activeCallNotification.close();
-          this.activeCallNotification = null;
-        }
-
-        const notif = new Notification(
-          `📞 Incoming ${callType === "video" ? "Video" : "Voice"} Call`,
-          {
-            body: `${callerName} is calling you right now! Tap to answer.`,
-            icon: callerAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${callerUsername}`,
-            badge: "/favicon.ico",
-            tag: `call_${callerUsername}`,
-            renotify: true,
-            requireInteraction: true,
-            silent: false,
-          } as any
-        );
-
-        this.activeCallNotification = notif;
-
-        notif.onclick = () => {
-          window.focus();
-          this.stopRingtone();
-          if (onAnswer) onAnswer();
-          notif.close();
-        };
-
-        notif.onclose = () => {
-          if (this.activeCallNotification === notif) {
-            this.activeCallNotification = null;
-          }
-        };
-      } catch (e) {
-        console.warn("Call notification error:", e);
-      }
-    }
-  }
-
-  stopRingtone(clearCallId: boolean = true) {
-    if (clearCallId) {
-      this.activeRingingCallId = null;
-    }
-    // 1. Stop audio immediately
-    if (this.ringtoneStopper) {
-      this.ringtoneStopper();
-      this.ringtoneStopper = null;
-    }
-
-    // 2. Stop ALL vibration immediately
-    this.stopRepeatingVibration();
-
-    // 3. Reset tab title immediately
-    this.resetTitle();
-
-    // 4. Close the system call notification (removes it from tray)
-    if (this.activeCallNotification) {
-      try {
-        this.activeCallNotification.close();
-      } catch {}
-      this.activeCallNotification = null;
-    }
-
-    // 5. Also close by tag (catches any notification we lost the ref to)
-    if (typeof window !== "undefined" && "Notification" in window) {
-      try {
-        // Force-close via tag by creating a silent replacement and closing it
-        const silent = new Notification("", { tag: "call_cleanup_usly", silent: true });
-        silent.close();
-      } catch {}
-    }
-  }
-
-  private startRepeatingVibration() {
-    this.stopRepeatingVibration();
-    if (typeof navigator === "undefined" || !navigator.vibrate) return;
-
-    const buzz = () => {
-      try {
-        navigator.vibrate([300, 200, 300, 200, 300]);
-      } catch {}
-    };
-
-    buzz();
-    this.vibrationInterval = setInterval(buzz, 3000);
-  }
-
-  private stopRepeatingVibration() {
-    if (this.vibrationInterval) {
-      clearInterval(this.vibrationInterval);
-      this.vibrationInterval = null;
-    }
-    if (typeof navigator !== "undefined" && navigator.vibrate) {
-      try {
-        navigator.vibrate(0); // Stop any current vibration
-      } catch {}
-    }
-  }
-
   private flashTitle(message: string) {
     if (typeof document === "undefined") return;
     this.resetTitle();
@@ -238,12 +103,17 @@ class NotificationService {
       document.title = toggle ? message : this.originalTitle;
       toggle = !toggle;
     }, 900);
+    this.titleResetTimeout = setTimeout(() => this.resetTitle(), 5000);
   }
 
-  resetTitle() {
+  private resetTitle() {
     if (this.titleBlinkInterval) {
       clearInterval(this.titleBlinkInterval);
       this.titleBlinkInterval = null;
+    }
+    if (this.titleResetTimeout) {
+      clearTimeout(this.titleResetTimeout);
+      this.titleResetTimeout = null;
     }
     if (typeof document !== "undefined") {
       document.title = this.originalTitle;

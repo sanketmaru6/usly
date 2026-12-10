@@ -2,7 +2,7 @@
 
 import React, { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Heart, Sparkles, Video, MessageCircle, ArrowRight, Shield } from "lucide-react";
+import { Heart, Sparkles, MessageCircle, ArrowRight, Shield } from "lucide-react";
 import Link from "next/link";
 
 export default function HomePage() {
@@ -46,16 +46,16 @@ export default function HomePage() {
       <main className="max-w-4xl mx-auto px-4 py-6 sm:py-12 text-center relative z-10 flex flex-col items-center flex-1 justify-center">
         <div className="inline-flex items-center space-x-2 px-3.5 py-1.5 rounded-full bg-usly-pink/20 border border-usly-pink/40 text-pink-200 text-[11px] sm:text-xs font-bold mb-4 sm:mb-6 animate-pulse">
           <Sparkles className="w-3.5 h-3.5 text-usly-pink" />
-          <span>Private 1-on-1 Chat & HD Video Calling</span>
+          <span>Private 1-on-1 Chat</span>
         </div>
 
         <h1 className="text-3xl sm:text-6xl font-black tracking-tight leading-tight mb-4 sm:mb-6">
-          Connect, Chat & Call <br />
-          <span className="bg-gradient-love bg-clip-text text-transparent">In Real-Time HD.</span>
+          Connect & Chat <br />
+          <span className="bg-gradient-love bg-clip-text text-transparent">In Real Time.</span>
         </h1>
 
         <p className="text-xs sm:text-base text-zinc-300 max-w-xl mx-auto mb-6 sm:mb-8 leading-relaxed">
-          Search people, send direct chat requests, whisper voice notes, and make crystal-clear 1-on-1 HD video calls like Instagram.
+          Search people, send direct chat requests, and whisper voice notes in private chats.
         </p>
 
         {/* Call to action buttons */}
@@ -70,7 +70,7 @@ export default function HomePage() {
         </div>
 
         {/* Highlights Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 w-full text-left max-w-3xl">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 w-full text-left max-w-2xl">
           <div className="glass-panel rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-white/10 space-y-1.5">
             <div className="w-9 h-9 rounded-xl bg-usly-pink/20 flex items-center justify-center text-usly-pink">
               <MessageCircle className="w-4 h-4" />
@@ -78,16 +78,6 @@ export default function HomePage() {
             <h3 className="font-bold text-white text-xs sm:text-sm">Real-time Direct Chat</h3>
             <p className="text-[11px] text-zinc-400">
               Instant messaging, stickers, voice notes with waveform audio, and emoji reactions.
-            </p>
-          </div>
-
-          <div className="glass-panel rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-white/10 space-y-1.5">
-            <div className="w-9 h-9 rounded-xl bg-purple-500/20 flex items-center justify-center text-purple-300">
-              <Video className="w-4 h-4" />
-            </div>
-            <h3 className="font-bold text-white text-xs sm:text-sm">HD 1080p Video Calling</h3>
-            <p className="text-[11px] text-zinc-400">
-              1-on-1 WebRTC HD video calling with floating reactions, camera flip, and selfie mirroring.
             </p>
           </div>
 

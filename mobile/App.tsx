@@ -8,8 +8,6 @@ import { PingOption } from "./src/constants/lovePings";
 import { subscribeToUserStream, uslyApi } from "./src/services/api";
 import { mobileNotifications } from "./src/services/notifications";
 import {
-  CallHistoryItem,
-  CallSignalData,
   ChatThemeId,
   IncomingRequest,
   MessageItem,
@@ -20,8 +18,6 @@ import {
 import LoginScreen from "./src/screens/LoginScreen";
 import ChatHubScreen from "./src/screens/ChatHubScreen";
 import ChatRoomScreen from "./src/screens/ChatRoomScreen";
-import CallModal from "./src/components/CallModal";
-import IncomingCallModal from "./src/components/IncomingCallModal";
 import NotificationToast from "./src/components/NotificationToast";
 import ThemePickerModal from "./src/components/ThemePickerModal";
 import PingPickerModal from "./src/components/PingPickerModal";
@@ -52,7 +48,6 @@ export default function App() {
 
   const [conversations, setConversations] = useState<UserContact[]>([]);
   const [requests, setRequests] = useState<IncomingRequest[]>([]);
-  const [callHistory, setCallHistory] = useState<CallHistoryItem[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<UserContact[]>([]);
 
@@ -64,20 +59,6 @@ export default function App() {
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [pingPickerOpen, setPingPickerOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
-
-  const [incomingCall, setIncomingCall] = useState<CallSignalData | null>(null);
-  const [activeCall, setActiveCall] = useState<{
-    isCaller: boolean;
-    type: "audio" | "video";
-    partner: { username: string; name: string; avatar: string };
-    initialCall?: CallSignalData | null;
-  } | null>(null);
-  const [latestCallSignal, setLatestCallSignal] = useState<CallSignalData | null>(null);
-  const [latestCallReaction, setLatestCallReaction] = useState<{
-    callId: string;
-    emoji: string;
-    ts: number;
-  } | null>(null);
 
   const appStateRef = useRef<string>(AppState.currentState || "active");
   const activePartnerRef = useRef<UserContact | null>(null);
@@ -116,7 +97,7 @@ export default function App() {
 
   const refreshHubData = useCallback(async () => {
     if (!profile?.username) return;
-    const [convRes, reqRes, histRes] = await Promise.all([
+    const [convRes, reqRes] = await Promise.all([
       uslyApi.getConversations(profile.username).catch((error) => {
         console.warn("Could not refresh conversations:", error);
         return null;
@@ -125,14 +106,9 @@ export default function App() {
         console.warn("Could not refresh requests:", error);
         return null;
       }),
-      uslyApi.getCallHistory(profile.username).catch((error) => {
-        console.warn("Could not refresh call history:", error);
-        return null;
-      }),
     ]);
     if (convRes) setConversations(convRes.conversations || []);
     if (reqRes) setRequests(reqRes.incomingPending || []);
-    if (histRes) setCallHistory(histRes.history || []);
   }, [profile?.username]);
 
   const updateCurrentThreadMessages = useCallback(
@@ -220,7 +196,7 @@ export default function App() {
         if (!token) {
           Alert.alert(
             "Notifications are off",
-            "Allow notifications for Usly so you can receive messages and calls when the app is closed."
+            "Allow notifications for Usly so you can receive messages when the app is closed."
           );
         }
       })
@@ -238,38 +214,8 @@ export default function App() {
       handledNotificationIdsRef.current.add(notificationId);
 
       const data: any = response.notification.request.content.data || {};
-      const actionId = response.actionIdentifier;
 
-      if (data.kind === "incoming_call" && data.callId) {
-        mobileNotifications.stopIncomingCallAlert();
-        if (actionId === "DECLINE_CALL") {
-          uslyApi.sendCallSignal({ action: "decline", callId: data.callId }).catch(() => {});
-          setIncomingCall(null);
-          return;
-        }
-        // Default tap or ANSWER_CALL
-        setIncomingCall(null);
-        setActiveCall({
-          isCaller: false,
-          type: data.type || "video",
-          partner: {
-            username: data.callerUsername,
-            name: data.callerName || data.callerUsername,
-            avatar:
-              data.callerAvatar ||
-              `https://api.dicebear.com/7.x/big-ears/png?seed=${data.callerUsername}`,
-          },
-          initialCall: {
-            callId: data.callId,
-            callerName: data.callerName || data.callerUsername,
-            callerUsername: data.callerUsername,
-            callerAvatar: data.callerAvatar,
-            receiverUsername: profile.username,
-            type: data.type || "video",
-            status: "ringing",
-          },
-        });
-      } else if (data.kind === "message" && data.senderUsername) {
+      if (data.kind === "message" && data.senderUsername) {
         const contact: UserContact = {
           username: data.senderUsername,
           name: data.senderName || data.senderUsername,
@@ -419,36 +365,6 @@ export default function App() {
           );
         } else if (evt.type === "new_request" || evt.type === "request_accepted") {
           refreshHubData();
-        } else if (evt.type === "call_signal" && evt.call) {
-          const call = evt.call as CallSignalData;
-          setLatestCallSignal(call);
-
-          if (
-            call.status === "ringing" &&
-            call.receiverUsername?.toLowerCase() === profile.username.toLowerCase()
-          ) {
-            setIncomingCall(call);
-            mobileNotifications.startIncomingCallAlert(
-              call.callId,
-              call.callerName,
-              call.callerUsername,
-              call.type
-            );
-          } else if (
-            call.status === "ended" ||
-            call.status === "declined" ||
-            call.status === "missed"
-          ) {
-            setIncomingCall((curr) => (curr?.callId === call.callId ? null : curr));
-            mobileNotifications.stopIncomingCallAlert();
-            refreshHubData();
-          }
-        } else if (evt.type === "call_reaction") {
-          setLatestCallReaction({
-            callId: evt.callId,
-            emoji: evt.emoji,
-            ts: Date.now(),
-          });
         }
       },
       setStreamConnected
@@ -456,48 +372,6 @@ export default function App() {
 
     return () => unsub();
   }, [profile?.username, refreshHubData, updateCurrentThreadMessages]);
-
-  // Poll persisted call state because serverless SSE connections can be interrupted.
-  useEffect(() => {
-    if (!profile?.username || incomingCall || activeCall) return;
-    let cancelled = false;
-    let requestInFlight = false;
-
-    const checkForIncomingCall = async () => {
-      if (cancelled || requestInFlight || appStateRef.current !== "active") return;
-      requestInFlight = true;
-      try {
-        const { activeCall: call } = await uslyApi.getCallState({
-          username: profile.username,
-        });
-        if (
-          !cancelled &&
-          call?.status === "ringing" &&
-          call.receiverUsername.toLowerCase() === profile.username.toLowerCase()
-        ) {
-          setLatestCallSignal(call);
-          setIncomingCall(call);
-          void mobileNotifications.startIncomingCallAlert(
-            call.callId,
-            call.callerName,
-            call.callerUsername,
-            call.type
-          );
-        }
-      } catch (error) {
-        console.warn("Could not check for incoming calls:", error);
-      } finally {
-        requestInFlight = false;
-      }
-    };
-
-    void checkForIncomingCall();
-    const timer = setInterval(checkForIncomingCall, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [profile?.username, incomingCall, activeCall]);
 
   // Reconcile database-backed state when SSE is unavailable or handled by another server instance.
   useEffect(() => {
@@ -596,41 +470,6 @@ export default function App() {
     }
   };
 
-  const handleStartCall = (contact: UserContact, type: "audio" | "video") => {
-    setActiveCall({
-      isCaller: true,
-      type,
-      partner: {
-        username: contact.username,
-        name: contact.name,
-        avatar: contact.avatar,
-      },
-    });
-  };
-
-  const handleAcceptIncomingCall = (call: CallSignalData) => {
-    mobileNotifications.stopIncomingCallAlert();
-    setIncomingCall(null);
-    setActiveCall({
-      isCaller: false,
-      type: call.type,
-      partner: {
-        username: call.callerUsername,
-        name: call.callerName,
-        avatar:
-          call.callerAvatar ||
-          `https://api.dicebear.com/7.x/big-ears/png?seed=${call.callerUsername}`,
-      },
-      initialCall: call,
-    });
-  };
-
-  const handleDeclineIncomingCall = (call: CallSignalData) => {
-    mobileNotifications.stopIncomingCallAlert();
-    setIncomingCall(null);
-    uslyApi.sendCallSignal({ action: "decline", callId: call.callId }).catch(() => {});
-  };
-
   if (!ready) {
     return <View style={{ flex: 1, backgroundColor: USLY_COLORS.dark }} />;
   }
@@ -651,7 +490,6 @@ export default function App() {
           onBack={() => setActivePartner(null)}
           onOpenThemePicker={() => setThemePickerOpen(true)}
           onOpenPingPicker={() => setPingPickerOpen(true)}
-          onStartCall={(type) => handleStartCall(activePartner, type)}
           onSendMessage={handleSendMessage}
           onReactMessage={handleReactMessage}
         />
@@ -661,12 +499,10 @@ export default function App() {
           streamConnected={streamConnected}
           conversations={conversations}
           requests={requests}
-          callHistory={callHistory}
           searchResults={searchResults}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           onOpenChat={handleOpenChat}
-          onStartCall={handleStartCall}
           onAcceptRequest={async (req) => {
             await uslyApi.respondFriendRequest({
               action: "accept",
@@ -735,28 +571,6 @@ export default function App() {
         />
       )}
 
-      <IncomingCallModal
-        incomingCall={incomingCall}
-        onAccept={handleAcceptIncomingCall}
-        onDecline={handleDeclineIncomingCall}
-      />
-
-      {profile && activeCall && (
-        <CallModal
-          visible={!!activeCall}
-          isCaller={activeCall.isCaller}
-          callType={activeCall.type}
-          currentUser={profile}
-          partner={activeCall.partner}
-          initialCall={activeCall.initialCall}
-          latestSignal={latestCallSignal}
-          latestReaction={latestCallReaction}
-          onClose={() => {
-            setActiveCall(null);
-            refreshHubData();
-          }}
-        />
-      )}
     </View>
   );
 }

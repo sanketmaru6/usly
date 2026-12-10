@@ -190,7 +190,7 @@ export default function LoginPage() {
             Sign In to Usly
           </h1>
           <p className="text-xs sm:text-sm text-zinc-300">
-            Private 1-on-1 Chat, Request Matching & HD Video Calling.
+            Private 1-on-1 Chat and Request Matching.
           </p>
         </div>
 
@@ -349,7 +349,7 @@ export default function LoginPage() {
         {/* Security badge */}
         <div className="flex items-center justify-center space-x-1.5 text-[10px] sm:text-[11px] text-zinc-400 pt-0.5">
           <Shield className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Real-time private messaging & WebRTC video calls</span>
+          <span>Real-time private messaging</span>
         </div>
       </div>
     </div>
