@@ -46,8 +46,12 @@ export async function getPushToken(username: string): Promise<string | null> {
         global.mobilePushTokens.set(uname, user.pushToken);
         return user.pushToken;
       }
+    } else {
+      console.warn("Could not retrieve push token because the database is unavailable.");
     }
-  } catch {}
+  } catch (error) {
+    console.warn("Failed to retrieve push token:", error);
+  }
 
   return null;
 }
@@ -65,9 +69,16 @@ export interface ExpoPushPayload {
 export async function sendMobilePush(payload: ExpoPushPayload) {
   try {
     const token = await getPushToken(payload.toUsername);
-    if (!token || !token.startsWith("ExponentPushToken")) return;
+    if (
+      !token ||
+      (!token.startsWith("ExponentPushToken[") &&
+        !token.startsWith("ExpoPushToken["))
+    ) {
+      console.warn(`No valid Expo push token registered for ${payload.toUsername}.`);
+      return;
+    }
 
-    await fetch("https://exp.host/--/api/v2/push/send", {
+    const response = await fetch("https://exp.host/--/api/v2/push/send", {
       method: "POST",
       headers: {
         Accept: "application/json",
@@ -85,6 +96,15 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
         data: payload.data || {},
       }),
     });
+    const result = await response.json();
+    const tickets = Array.isArray(result?.data) ? result.data : [result?.data];
+    const rejectedTicket = tickets.find((ticket: any) => ticket?.status === "error");
+    if (!response.ok || rejectedTicket) {
+      console.warn(
+        "Expo push notification was rejected:",
+        rejectedTicket?.message || response.status
+      );
+    }
   } catch (err) {
     console.warn("Expo push send error:", err);
   }

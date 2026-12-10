@@ -137,11 +137,14 @@ export const uslyApi = {
     );
   },
 
-  async getCallState(params: { callId?: string; receiverUsername?: string }) {
+  async getCallState(params: { callId?: string; username?: string }) {
     const qs = new URLSearchParams();
     if (params.callId) qs.set("callId", params.callId);
-    if (params.receiverUsername) qs.set("receiverUsername", params.receiverUsername);
-    return apiFetch<{ call: CallSignalData | null; incomingCall: CallSignalData | null }>(
+    if (params.username) qs.set("username", params.username);
+    return apiFetch<{
+      call?: CallSignalData | null;
+      activeCall?: CallSignalData | null;
+    }>(
       `/api/calls/signal?${qs.toString()}`
     );
   },

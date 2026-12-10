@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { NextRequest } from "next/server";
 import { signalingStore, signalingEmitter } from "@/lib/signalingStore";
-import { connectToDatabase } from "@/lib/db";
+import { connectToDatabase, getDatabaseUnavailableMessage } from "@/lib/db";
 import { CallSession } from "@/lib/models/CallSession";
 import { sendMobilePush } from "@/lib/pushNotifications";
 
@@ -52,10 +52,40 @@ export async function POST(req: NextRequest) {
         updatedAt: Date.now(),
       };
 
-      // In-memory store
-      signalingStore.createCall(newCallData);
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
+      }
+      await CallSession.findOneAndUpdate(
+        { callId },
+        {
+          $setOnInsert: {
+            callId,
+            callerId: callerId || `usr_${callerU}`,
+            callerName: callerName || callerU,
+            callerUsername: callerU,
+            callerAvatar: callerAvatar || "",
+            receiverId: receiverId || `usr_${receiverU}`,
+            receiverName: receiverU,
+            receiverUsername: receiverU,
+            type: type || "video",
+            status: "ringing",
+            callerCandidates: [],
+            receiverCandidates: [],
+            startedAt: new Date(),
+          },
+          $set: {
+            ...(offer ? { offer } : {}),
+            updatedAt: new Date(),
+          },
+        },
+        { upsert: true, new: true }
+      );
 
-      // Dispatch high-priority mobile push notification for incoming call
+      signalingStore.createCall(newCallData);
       void sendMobilePush({
         toUsername: receiverU,
         title: type === "audio" ? "📞 Incoming Voice Call" : "📹 Incoming HD Video Call",
@@ -73,64 +103,29 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      // Save to MongoDB for cross-serverless persistence
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          await CallSession.findOneAndUpdate(
-            { callId },
-            {
-              $setOnInsert: {
-                callId,
-                callerId: callerId || `usr_${callerU}`,
-                callerName: callerName || callerU,
-                callerUsername: callerU,
-                callerAvatar: callerAvatar || "",
-                receiverId: receiverId || `usr_${receiverU}`,
-                receiverName: receiverU,
-                receiverUsername: receiverU,
-                type: type || "video",
-                status: "ringing",
-                callerCandidates: [],
-                receiverCandidates: [],
-                startedAt: new Date(),
-              },
-              $set: {
-                ...(offer ? { offer } : {}),
-                updatedAt: new Date(),
-              },
-            },
-            { upsert: true, new: true }
-          );
-        }
-      } catch (err: any) {
-        console.error("Initiate call DB error:", err.message);
-      }
-
       return NextResponse.json({ success: true, callId, call: newCallData });
     }
 
     // 2. SET OR UPDATE OFFER (Guaranteed MongoDB persistence + instant SSE broadcast)
     if (action === "set_offer") {
       const { callId, offer } = body;
-      // Update in-memory and broadcast SSE instantly to receiver
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
+      }
+      const saved = await CallSession.findOneAndUpdate(
+        { callId },
+        { $set: { offer, updatedAt: new Date() } },
+        { new: true }
+      );
+      if (!saved) return NextResponse.json({ error: "Call not found." }, { status: 404 });
+
       const updated = signalingStore.updateCall(callId, { offer });
-      // Also emit directly so receiver SSE fires immediately
       if (updated) {
         signalingEmitter.emit("call_update:" + callId, updated);
-      }
-
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          await CallSession.findOneAndUpdate(
-            { callId },
-            { $set: { offer, updatedAt: new Date() } },
-            { upsert: true }
-          );
-        }
-      } catch (e: any) {
-        console.error("set_offer DB error:", e.message);
       }
 
       return NextResponse.json({ success: true });
@@ -139,29 +134,22 @@ export async function POST(req: NextRequest) {
     // 3. ACCEPT A CALL (Receiver clicks Accept before WebRTC peer connection finishes setup)
     if (action === "accept") {
       const { callId } = body;
-      const updated = signalingStore.updateCall(callId, {
-        status: "accepted",
-      });
-
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          await CallSession.findOneAndUpdate(
-            { callId },
-            {
-              $set: {
-                status: "accepted",
-                updatedAt: new Date(),
-              },
-            },
-            { upsert: true }
-          );
-        }
-      } catch (err: any) {
-        console.error("Accept call DB error:", err.message);
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
       }
+      const saved = await CallSession.findOneAndUpdate(
+        { callId },
+        { $set: { status: "accepted", updatedAt: new Date() } },
+        { new: true }
+      );
+      if (!saved) return NextResponse.json({ error: "Call not found." }, { status: 404 });
+      const updated = signalingStore.updateCall(callId, { status: "accepted" });
 
-      return NextResponse.json({ success: true, call: updated });
+      return NextResponse.json({ success: true, call: updated || saved });
     }
 
     // 3b. ANSWER A CALL (With SDP answer payload from WebRTC)
@@ -169,137 +157,127 @@ export async function POST(req: NextRequest) {
       const { callId, answer } = body;
       const updateData: any = { status: "accepted" };
       if (answer) updateData.answer = answer;
-
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
+      }
+      const saved = await CallSession.findOneAndUpdate(
+        { callId },
+        { $set: { ...updateData, updatedAt: new Date() } },
+        { new: true }
+      );
+      if (!saved) return NextResponse.json({ error: "Call not found." }, { status: 404 });
       const updated = signalingStore.updateCall(callId, updateData);
 
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          const setFields: any = { status: "accepted", updatedAt: new Date() };
-          if (answer) setFields.answer = answer;
-          await CallSession.findOneAndUpdate(
-            { callId },
-            { $set: setFields },
-            { upsert: true }
-          );
-        }
-      } catch (err: any) {
-        console.error("Answer call DB error:", err.message);
-      }
-
-      return NextResponse.json({ success: true, call: updated });
+      return NextResponse.json({ success: true, call: updated || saved });
     }
 
     // 4. DECLINE OR END A CALL
     if (action === "end" || action === "decline") {
-      const { callId, durationSeconds, callerUsername, receiverUsername } = body;
+      const { callId, durationSeconds } = body;
       const finalStatus = action === "decline" ? "declined" : "ended";
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
+      }
+      const saved = await CallSession.findOneAndUpdate(
+        { callId },
+        {
+          $set: {
+            status: finalStatus,
+            durationSeconds: durationSeconds || 0,
+            endedAt: new Date(),
+            updatedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
+      if (!saved) return NextResponse.json({ error: "Call not found." }, { status: 404 });
+
       const updated = signalingStore.updateCall(callId, {
         status: finalStatus,
         durationSeconds: durationSeconds || 0,
       });
+      const endedCall = updated || saved;
+      signalingEmitter.emit("call:" + endedCall.callerUsername.toLowerCase().trim(), {
+        type: "call_ended",
+        call: endedCall,
+      });
+      signalingEmitter.emit("call:" + endedCall.receiverUsername.toLowerCase().trim(), {
+        type: "call_ended",
+        call: endedCall,
+      });
+      signalingEmitter.emit("call_update:" + callId, endedCall);
 
-      // Explicitly broadcast call_ended event to both parties immediately
-      if (updated) {
-        signalingEmitter.emit("call:" + updated.callerUsername.toLowerCase().trim(), {
-          type: "call_ended",
-          call: updated,
-        });
-        signalingEmitter.emit("call:" + updated.receiverUsername.toLowerCase().trim(), {
-          type: "call_ended",
-          call: updated,
-        });
-        signalingEmitter.emit("call_update:" + callId, updated);
-      } else if (callerUsername || receiverUsername) {
-        if (callerUsername) {
-          signalingEmitter.emit("call:" + String(callerUsername).toLowerCase().trim(), {
-            type: "call_ended",
-            call: { callId, status: finalStatus },
-          });
-        }
-        if (receiverUsername) {
-          signalingEmitter.emit("call:" + String(receiverUsername).toLowerCase().trim(), {
-            type: "call_ended",
-            call: { callId, status: finalStatus },
-          });
-        }
-      }
-
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          await CallSession.updateMany(
-            { callId },
-            {
-              $set: {
-                status: finalStatus,
-                durationSeconds: durationSeconds || 0,
-                endedAt: new Date(),
-                updatedAt: new Date(),
-              },
-            }
-          );
-        }
-      } catch (err: any) {
-        console.error("End call DB error:", err.message);
-      }
-
-      return NextResponse.json({ success: true, call: updated });
+      return NextResponse.json({ success: true, call: endedCall });
     }
 
     // 5. ADD ICE CANDIDATE
     if (action === "candidate") {
       const { callId, candidate, isCaller } = body;
-      // Add to in-memory store + emit SSE instantly
-      signalingStore.addCandidate(callId, candidate, isCaller);
-
-      if (candidate) {
-        // Persist to MongoDB asynchronously (don't block response)
-        connectToDatabase()
-          .then((dbRes) => {
-            if (dbRes.isConnected) {
-              const updateField = isCaller ? "callerCandidates" : "receiverCandidates";
-              // Limit to last 50 candidates to prevent unbounded array growth
-              CallSession.findOneAndUpdate(
-                { callId },
-                {
-                  $push: {
-                    [updateField]: {
-                      $each: [candidate],
-                      $slice: -50,
-                    },
-                  },
-                  $set: { updatedAt: new Date() },
-                },
-                { upsert: true }
-              ).catch((e: any) => console.error("candidate DB error:", e.message));
-            }
-          })
-          .catch(() => {});
+      if (!callId || !candidate || typeof isCaller !== "boolean") {
+        return NextResponse.json(
+          { error: "Call id, candidate, and caller role are required." },
+          { status: 400 }
+        );
       }
 
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
+      }
+      const updateField = isCaller ? "callerCandidates" : "receiverCandidates";
+      const saved = await CallSession.findOneAndUpdate(
+        { callId },
+        {
+          $push: {
+            [updateField]: { $each: [candidate], $slice: -50 },
+          },
+          $set: { updatedAt: new Date() },
+        },
+        { new: true }
+      );
+      if (!saved) return NextResponse.json({ error: "Call not found." }, { status: 404 });
+      signalingStore.addCandidate(callId, candidate, isCaller);
       return NextResponse.json({ success: true });
     }
 
     // 6. SEND LIVE CALL REACTION (Floating heart burst during video call)
     if (action === "reaction") {
       const { callId, emoji } = body;
-      const call = signalingStore.getCall(callId);
-      if (call) {
-        (call as any).lastReaction = { emoji, timestamp: Date.now() };
+      if (!callId || !emoji) {
+        return NextResponse.json({ error: "Call id and emoji are required." }, { status: 400 });
       }
+      const dbRes = await connectToDatabase();
+      if (!dbRes.isConnected) {
+        return NextResponse.json(
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
+          { status: 503 }
+        );
+      }
+      const reaction = { emoji, timestamp: Date.now() };
+      const saved = await CallSession.findOneAndUpdate(
+        { callId },
+        { $set: { lastReaction: reaction, updatedAt: new Date() } },
+        { new: true }
+      );
+      if (!saved) return NextResponse.json({ error: "Call not found." }, { status: 404 });
 
-      try {
-        const dbRes = await connectToDatabase();
-        if (dbRes.isConnected) {
-          await CallSession.findOneAndUpdate(
-            { callId },
-            { lastReaction: { emoji, timestamp: Date.now() } }
-          );
-        }
-      } catch {}
-
-      return NextResponse.json({ success: true });
+      const call = signalingStore.getCall(callId);
+      if (call) call.lastReaction = reaction;
+      const event = { type: "call_reaction", callId, emoji };
+      signalingEmitter.emit("call:" + saved.callerUsername.toLowerCase(), event);
+      signalingEmitter.emit("call:" + saved.receiverUsername.toLowerCase(), event);
+      return NextResponse.json({ success: true, callId, emoji });
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });

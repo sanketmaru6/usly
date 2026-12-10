@@ -33,8 +33,6 @@ class MobileNotificationService {
 
   async initialize(username?: string): Promise<string | null> {
     if (!this.initialized) {
-      this.initialized = true;
-
       if (Platform.OS === "android") {
         // High-priority channel for incoming calls (lockscreen + vibration + sound)
         await Notifications.setNotificationChannelAsync("calls", {
@@ -71,6 +69,7 @@ class MobileNotificationService {
           options: { isDestructive: true, opensAppToForeground: false },
         },
       ]);
+      this.initialized = true;
     }
 
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
@@ -79,7 +78,10 @@ class MobileNotificationService {
       const { status } = await Notifications.requestPermissionsAsync();
       finalStatus = status;
     }
-    if (finalStatus !== "granted") return null;
+    if (finalStatus !== "granted") {
+      console.warn("Notification permission was not granted.");
+      return null;
+    }
 
     if (!Device.isDevice) return null;
 
@@ -92,10 +94,11 @@ class MobileNotificationService {
       );
       const token = tokenRes.data;
       if (token && username) {
-        await uslyApi.savePushToken(username, token).catch(() => {});
+        await uslyApi.savePushToken(username, token);
       }
       return token;
-    } catch {
+    } catch (error) {
+      console.warn("Push token registration failed:", error);
       return null;
     }
   }
@@ -140,7 +143,9 @@ class MobileNotificationService {
         ...(Platform.OS === "android" ? { channelId: "messages" } : {}),
       },
       trigger: null,
-    }).catch(() => {});
+    }).catch((error) => {
+      console.warn("Could not display message notification:", error);
+    });
   }
 
   async startIncomingCallAlert(
@@ -181,7 +186,9 @@ class MobileNotificationService {
         },
         trigger: null,
       });
-    } catch {}
+    } catch (error) {
+      console.warn("Could not display incoming-call notification:", error);
+    }
   }
 
   async stopIncomingCallAlert() {

@@ -3,6 +3,7 @@ import { connectToDatabase, getDatabaseUnavailableMessage } from "@/lib/db";
 import { FriendRequest } from "@/lib/models/FriendRequest";
 import { User } from "@/lib/models/User";
 import { signalingStore } from "@/lib/signalingStore";
+import { sendMobilePush } from "@/lib/pushNotifications";
 
 export const dynamic = "force-dynamic";
 
@@ -219,6 +220,18 @@ export async function POST(req: NextRequest) {
         rUname
       );
       reqObj.id = saved._id.toString();
+      void sendMobilePush({
+        toUsername: rUname,
+        title: "💌 New Usly connection request",
+        body: `${senderName || sUname} wants to connect with you.`,
+        channelId: "messages",
+        data: {
+          kind: "new_request",
+          senderUsername: sUname,
+          senderName: senderName || sUname,
+          senderAvatar: senderAvatar || "",
+        },
+      });
       return NextResponse.json({ success: true, request: reqObj });
     }
 

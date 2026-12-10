@@ -67,6 +67,7 @@ export default function App() {
 
   const appStateRef = useRef<string>(AppState.currentState || "active");
   const activePartnerRef = useRef<UserContact | null>(null);
+  const handledNotificationIdsRef = useRef<Set<string>>(new Set());
   activePartnerRef.current = activePartner;
 
   // Bootstrap persisted profile, theme, and API base URL
@@ -159,9 +160,15 @@ export default function App() {
   // Register push notifications + listen for notification taps / Answer & Decline actions
   useEffect(() => {
     if (!profile?.username) return;
-    mobileNotifications.initialize(profile.username);
+    void mobileNotifications.initialize(profile.username).catch((error) => {
+      console.warn("Could not initialize notifications:", error);
+    });
 
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+    const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
+      const notificationId = response.notification.request.identifier;
+      if (handledNotificationIdsRef.current.has(notificationId)) return;
+      handledNotificationIdsRef.current.add(notificationId);
+
       const data: any = response.notification.request.content.data || {};
       const actionId = response.actionIdentifier;
 
@@ -206,11 +213,25 @@ export default function App() {
         activePartnerRef.current = contact;
         setActivePartner(contact);
         loadMessages(contact.username);
+      } else if (data.kind === "new_request") {
+        void refreshHubData();
       }
-    });
+    };
+
+    const sub = Notifications.addNotificationResponseReceivedListener(
+      handleNotificationResponse
+    );
+    void Notifications.getLastNotificationResponseAsync()
+      .then(async (response) => {
+        if (response) handleNotificationResponse(response);
+        await Notifications.clearLastNotificationResponseAsync();
+      })
+      .catch((error) => {
+        console.warn("Could not restore notification response:", error);
+      });
 
     return () => sub.remove();
-  }, [profile?.username, loadMessages]);
+  }, [profile?.username, loadMessages, refreshHubData]);
 
   // Initial load + SSE real-time stream
   useEffect(() => {
@@ -320,6 +341,48 @@ export default function App() {
 
     return () => unsub();
   }, [profile?.username, refreshHubData]);
+
+  // Poll persisted call state because serverless SSE connections can be interrupted.
+  useEffect(() => {
+    if (!profile?.username || incomingCall || activeCall) return;
+    let cancelled = false;
+    let requestInFlight = false;
+
+    const checkForIncomingCall = async () => {
+      if (cancelled || requestInFlight || appStateRef.current !== "active") return;
+      requestInFlight = true;
+      try {
+        const { activeCall: call } = await uslyApi.getCallState({
+          username: profile.username,
+        });
+        if (
+          !cancelled &&
+          call?.status === "ringing" &&
+          call.receiverUsername.toLowerCase() === profile.username.toLowerCase()
+        ) {
+          setLatestCallSignal(call);
+          setIncomingCall(call);
+          void mobileNotifications.startIncomingCallAlert(
+            call.callId,
+            call.callerName,
+            call.callerUsername,
+            call.type
+          );
+        }
+      } catch (error) {
+        console.warn("Could not check for incoming calls:", error);
+      } finally {
+        requestInFlight = false;
+      }
+    };
+
+    void checkForIncomingCall();
+    const timer = setInterval(checkForIncomingCall, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [profile?.username, incomingCall, activeCall]);
 
   // Reconcile database-backed state when SSE is unavailable or handled by another server instance.
   useEffect(() => {

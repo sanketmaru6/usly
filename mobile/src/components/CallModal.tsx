@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Image,
   Modal,
+  PermissionsAndroid,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -76,6 +78,8 @@ export default function CallModal({
   const localStreamRef = useRef<any>(null);
   const remoteDescSetRef = useRef(false);
   const pendingCandidatesRef = useRef<any[]>([]);
+  const pendingLocalCandidatesRef = useRef<any[]>([]);
+  const callSignalingReadyRef = useRef(false);
   const processedCandidateKeysRef = useRef<Set<string>>(new Set());
   const durationRef = useRef(0);
   const closedRef = useRef(false);
@@ -144,13 +148,56 @@ export default function CallModal({
     closedRef.current = false;
     remoteDescSetRef.current = false;
     pendingCandidatesRef.current = [];
+    pendingLocalCandidatesRef.current = [];
+    callSignalingReadyRef.current = false;
     processedCandidateKeysRef.current.clear();
     durationRef.current = 0;
 
     let pollTimer: ReturnType<typeof setInterval> | null = null;
+    const sendCandidate = (candidate: any) => {
+      void uslyApi
+        .sendCallSignal({
+          action: "candidate",
+          callId: callIdRef.current,
+          isCaller,
+          candidate,
+        })
+        .catch((error) => console.warn("Could not send ICE candidate:", error));
+    };
+    const publishCandidate = (candidate: any) => {
+      if (!callSignalingReadyRef.current) {
+        pendingLocalCandidatesRef.current.push(candidate);
+        return;
+      }
+      sendCandidate(candidate);
+    };
+    const flushLocalCandidates = () => {
+      callSignalingReadyRef.current = true;
+      for (const candidate of pendingLocalCandidatesRef.current.splice(0)) {
+        sendCandidate(candidate);
+      }
+    };
 
     const setup = async () => {
       try {
+        if (Platform.OS === "android") {
+          const permissions = [
+            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+            ...(callType === "video" ? [PermissionsAndroid.PERMISSIONS.CAMERA] : []),
+          ];
+          const results = await PermissionsAndroid.requestMultiple(permissions);
+          if (
+            permissions.some(
+              (permission) => results[permission] !== PermissionsAndroid.RESULTS.GRANTED
+            )
+          ) {
+            throw new Error(
+              callType === "video"
+                ? "Allow camera and microphone access to start a video call."
+                : "Allow microphone access to start an audio call."
+            );
+          }
+        }
         startNativeCallAudio(callType === "video", isCaller);
         const stream = await getNativeMediaStream(callType === "video", true);
         if (closedRef.current) {
@@ -192,16 +239,9 @@ export default function CallModal({
 
         (pc as any).onicecandidate = (event: any) => {
           if (event.candidate && callIdRef.current) {
-            uslyApi
-              .sendCallSignal({
-                action: "candidate",
-                callId: callIdRef.current,
-                isCaller,
-                candidate: event.candidate.toJSON
-                  ? event.candidate.toJSON()
-                  : event.candidate,
-              })
-              .catch(() => {});
+            publishCandidate(
+              event.candidate.toJSON ? event.candidate.toJSON() : event.candidate
+            );
           }
         };
 
@@ -224,8 +264,10 @@ export default function CallModal({
             type: callType,
             offer: { type: offer.type, sdp: offer.sdp },
           });
+          flushLocalCandidates();
           setStatus("Ringing...");
         } else if (initialCall) {
+          flushLocalCandidates();
           // Receiver: wait for offer if not present yet, or apply immediately
           const applyOfferAndAnswer = async (offer: any) => {
             if (!offer || remoteDescSetRef.current) return;
@@ -291,7 +333,7 @@ export default function CallModal({
         }, 1200);
       } catch (err) {
         console.warn("Call setup error:", err);
-        setStatus("Media permission required");
+        setStatus(err instanceof Error ? err.message : "Call setup failed.");
       }
     };
 
