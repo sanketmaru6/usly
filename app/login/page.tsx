@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { signIn } from "next-auth/react";
-import { useRouter } from "next/navigation";
 import { Heart, Mail, ArrowRight, Shield, Sparkles, CheckCircle, AlertCircle } from "lucide-react";
 
 declare global {
@@ -33,7 +32,6 @@ const GOOGLE_CLIENT_ID =
   "963877981586-g5n030jlfrd5o7cbdgcle3n3nu9j7vhs.apps.googleusercontent.com";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [selectedAvatar, setSelectedAvatar] = useState("https://api.dicebear.com/7.x/big-ears/svg?seed=Lily");
@@ -61,7 +59,10 @@ export default function LoginPage() {
     try {
       const cleanEmail = loginEmail.toLowerCase().trim();
       const displayName = loginName.trim() || cleanEmail.split("@")[0];
-      const cleanUsername = cleanEmail.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "");
+      const cleanUsername =
+        cleanEmail.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "") ||
+        cleanEmail.replace(/[^a-zA-Z0-9_]/g, "") ||
+        "user";
       const userAvatar = avatarUrl || selectedAvatar || `https://api.dicebear.com/7.x/big-ears/svg?seed=${cleanUsername}`;
 
       const res = await signIn("demo-login", {
@@ -78,7 +79,7 @@ export default function LoginPage() {
         localStorage.setItem("usly_user_email", cleanEmail);
         localStorage.setItem("usly_avatar", userAvatar);
 
-        router.push("/chat");
+        window.location.replace("/chat");
       } else {
         setErrorMessage("Failed to sign in. Please try again.");
       }

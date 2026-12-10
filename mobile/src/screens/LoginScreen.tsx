@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -15,6 +16,8 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import * as WebBrowser from "expo-web-browser";
 import * as AuthSession from "expo-auth-session";
+import * as Crypto from "expo-crypto";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Path } from "react-native-svg";
 import { ArrowRight, Heart, Server, Sparkles } from "lucide-react-native";
 import {
@@ -28,6 +31,8 @@ import { UserProfile } from "../types";
 
 WebBrowser.maybeCompleteAuthSession();
 
+const GOOGLE_AUTH_STATE_KEY = "usly_mobile_google_auth_state";
+
 interface Props {
   onLoginSuccess: (profile: UserProfile) => void | Promise<void>;
 }
@@ -40,6 +45,7 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
   const [serverUrl, setServerUrl] = useState(getApiBaseUrl());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const handledGoogleStatesRef = useRef(new Set<string>());
 
   const completeLogin = async (
     loginEmail: string,
@@ -57,7 +63,10 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
     try {
       await setApiBaseUrl(serverUrl);
       const displayName = loginName.trim() || cleanEmail.split("@")[0];
-      const cleanUsername = cleanEmail.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "");
+      const cleanUsername =
+        cleanEmail.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "") ||
+        cleanEmail.replace(/[^a-zA-Z0-9_]/g, "") ||
+        "user";
       const finalAvatar = avatarUrl || selectedAvatar;
 
       const profile: UserProfile = {
@@ -92,35 +101,100 @@ export default function LoginScreen({ onLoginSuccess }: Props) {
     }
   };
 
+  const handleGoogleRedirectUrl = async (url: string) => {
+    let callback: URL;
+    try {
+      callback = new URL(url);
+    } catch {
+      return false;
+    }
+
+    if (
+      callback.protocol !== "usly:" ||
+      (callback.hostname !== "auth" && callback.pathname !== "/auth")
+    ) {
+      return false;
+    }
+
+    const state = callback.searchParams.get("state");
+    const pendingState = await AsyncStorage.getItem(GOOGLE_AUTH_STATE_KEY);
+    if (
+      !state ||
+      state !== pendingState ||
+      handledGoogleStatesRef.current.has(state)
+    ) {
+      return false;
+    }
+
+    const gEmail = callback.searchParams.get("email");
+    if (!gEmail) return false;
+
+    handledGoogleStatesRef.current.add(state);
+    await AsyncStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
+    await completeLogin(
+      gEmail,
+      callback.searchParams.get("name") || "",
+      callback.searchParams.get("picture") || undefined
+    );
+    return true;
+  };
+
+  const googleRedirectHandlerRef = useRef(handleGoogleRedirectUrl);
+  googleRedirectHandlerRef.current = handleGoogleRedirectUrl;
+
+  React.useEffect(() => {
+    const handleRedirect = (url: string) => {
+      void googleRedirectHandlerRef.current(url).catch((redirectError: any) => {
+        setError(redirectError?.message || "Could not finish Google sign-in.");
+      });
+    };
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      handleRedirect(url);
+    });
+
+    void Linking.getInitialURL().then((url) => {
+      if (url) handleRedirect(url);
+    }).catch((redirectError: any) => {
+      console.warn("Could not read the Google sign-in redirect:", redirectError);
+    });
+
+    return () => subscription.remove();
+  }, []);
+
   // Uses the shared Next.js /mobile-auth page so the Web Google OAuth Client ID
   // works in both Expo Go (exp://...) and standalone APK (usly://...) without custom scheme errors.
   const handleGoogleSignIn = async () => {
     setError("");
     setLoading(true);
+    let state: string | null = null;
     try {
       const baseUrl = await setApiBaseUrl(serverUrl);
-      const returnUrl = AuthSession.makeRedirectUri({ scheme: "usly", path: "auth" });
+      state = Crypto.randomUUID();
+      const redirect = new URL(
+        AuthSession.makeRedirectUri({ scheme: "usly", path: "auth" })
+      );
+      redirect.searchParams.set("state", state);
+      const returnUrl = redirect.toString();
+      await AsyncStorage.setItem(GOOGLE_AUTH_STATE_KEY, state);
       const authUrl = `${baseUrl}/mobile-auth?redirect=${encodeURIComponent(returnUrl)}`;
 
       const result = await WebBrowser.openAuthSessionAsync(authUrl, returnUrl);
       if (result.type === "success" && result.url) {
-        const parsed = new URL(result.url);
-        const gEmail = parsed.searchParams.get("email");
-        const gName = parsed.searchParams.get("name") || "";
-        const gPicture = parsed.searchParams.get("picture") || "";
-
-        if (gEmail) {
-          await completeLogin(gEmail, gName, gPicture || undefined);
-          return;
-        }
+        const handled = await handleGoogleRedirectUrl(result.url);
+        if (handled || handledGoogleStatesRef.current.has(state)) return;
       }
-      setError("Google Sign-In was cancelled or failed. You can use email sign-in below.");
+      if (!handledGoogleStatesRef.current.has(state)) {
+        setError("Google Sign-In was cancelled or failed. You can use email sign-in below.");
+      }
     } catch (err: any) {
       setError(
         err?.message ||
           "Could not open Google Sign-In. Check your Shared Backend URL below."
       );
     } finally {
+      if (state && !handledGoogleStatesRef.current.has(state)) {
+        await AsyncStorage.removeItem(GOOGLE_AUTH_STATE_KEY);
+      }
       setLoading(false);
     }
   };
