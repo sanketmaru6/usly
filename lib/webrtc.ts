@@ -33,40 +33,26 @@ export const ICE_SERVERS: RTCConfiguration = {
   rtcpMuxPolicy: "require",
 };
 
-// ─── Fallback stream (keeps peer connection alive even without camera) ───────
-export function createFallbackStream(video: boolean = true): MediaStream {
-  const stream = new MediaStream();
-  if (typeof window !== "undefined") {
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
-        const dst = ctx.createMediaStreamDestination();
-        osc.connect(dst);
-        osc.start();
-        dst.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
-      }
-    } catch {}
-
-    if (video && typeof document !== "undefined") {
-      try {
-        const canvas = document.createElement("canvas");
-        canvas.width = 640;
-        canvas.height = 480;
-        const ctx2d = canvas.getContext("2d");
-        if (ctx2d) {
-          ctx2d.fillStyle = "#18181b";
-          ctx2d.fillRect(0, 0, 640, 480);
-        }
-        const canvasStream = (canvas as any).captureStream?.(10);
-        if (canvasStream) {
-          canvasStream.getVideoTracks().forEach((t: MediaStreamTrack) => stream.addTrack(t));
-        }
-      } catch {}
-    }
+export async function getIceConfiguration(username: string): Promise<RTCConfiguration> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(
+      `/api/calls/ice-servers?username=${encodeURIComponent(username)}`,
+      { signal: controller.signal }
+    );
+    if (!response.ok) return ICE_SERVERS;
+    const configuration = await response.json();
+    return Array.isArray(configuration.iceServers) &&
+      configuration.iceServers.length > 0
+      ? { ...ICE_SERVERS, ...configuration }
+      : ICE_SERVERS;
+  } catch (error) {
+    console.warn("Could not load TURN configuration; using fallback ICE servers.", error);
+    return ICE_SERVERS;
+  } finally {
+    clearTimeout(timeout);
   }
-  return stream;
 }
 
 // ─── getUserMedia with graceful fallback chain ───────────────────────────────
@@ -84,18 +70,23 @@ export async function getUserMediaStream(
   };
 
   if (!video) {
-    try { return await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraints }); } catch {}
-    try { return await navigator.mediaDevices.getUserMedia({ video: false, audio: true }); } catch {}
-    return createFallbackStream(false);
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraints });
+    } catch {
+      return navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+    }
   }
 
+  let lastMediaError: unknown;
   // Tier 1 – HD 720p
   try {
     return await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, facingMode: { ideal: facingMode } },
       audio: audioConstraints,
     });
-  } catch {}
+  } catch (error) {
+    lastMediaError = error;
+  }
 
   // Tier 2 – Standard 480p
   try {
@@ -103,20 +94,29 @@ export async function getUserMediaStream(
       video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 }, facingMode: { ideal: facingMode } },
       audio: audioConstraints,
     });
-  } catch {}
+  } catch (error) {
+    lastMediaError = error;
+  }
 
   // Tier 3 – Any video
   try {
     return await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-  } catch {}
+  } catch (error) {
+    lastMediaError = error;
+  }
 
   // Tier 4 – Audio only
   try {
     return await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
-  } catch {}
+  } catch (error) {
+    lastMediaError = error;
+  }
 
-  // Tier 5 – Synthetic fallback
-  return createFallbackStream(video);
+  throw new Error(
+    lastMediaError instanceof Error
+      ? `Could not access a camera or microphone: ${lastMediaError.message}`
+      : "Could not access a camera or microphone. Check browser permissions and try again."
+  );
 }
 
 // ─── Codec preferences (call BEFORE setLocalDescription) ────────────────────

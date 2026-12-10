@@ -6,7 +6,12 @@ import {
   Heart, SwitchCamera, Volume2, VolumeX,
   MessageCircle, Send, Lock, Maximize2, Minimize2, Sparkles, Minimize,
 } from "lucide-react";
-import { ICE_SERVERS, soundFX, getUserMediaStream, applySenderBitrates } from "@/lib/webrtc";
+import {
+  soundFX,
+  getIceConfiguration,
+  getUserMediaStream,
+  applySenderBitrates,
+} from "@/lib/webrtc";
 import { notificationService } from "@/lib/notifications";
 
 const LOVE_KEYWORDS = [
@@ -152,13 +157,14 @@ export default function CallModal({
     notificationService.stopRingtone();
 
     // Internal state (no stale closures)
-    const processed = { offer: false, answer: false };
+    const processed = { offer: "", answer: "" };
     const candQueue: RTCIceCandidateInit[] = [];
     const addedKeys = new Set<string>();
     const pendingSignals: any[] = [];
     let pendingRemoteAnswer: any = null;
     let isSettingOffer = false;
     let isSettingAnswer = false;
+    let iceRestartInProgress = false;
     let pcReady = false;
 
     // ── Candidate helpers ────────────────────────────────────────────────────
@@ -221,22 +227,19 @@ export default function CallModal({
 
     // ── Apply Remote Offer (Receiver) ───────────────────────────────────────
     async function applyOffer(pc: RTCPeerConnection, rawOffer: any) {
-      if (processed.offer || isSettingOffer || pc.signalingState === "closed") return;
+      if (isSettingOffer || pc.signalingState === "closed") return;
       isSettingOffer = true;
       try {
         let offerObj = rawOffer;
         if (typeof rawOffer === "string") {
           try { offerObj = JSON.parse(rawOffer); } catch {}
         }
-        if (!offerObj || !offerObj.sdp) {
-          isSettingOffer = false;
-          return;
-        }
+        if (!offerObj || !offerObj.sdp || processed.offer === offerObj.sdp) return;
 
         console.log("[WebRTC] Receiver: applying remote offer, state:", pc.signalingState);
         if (pc.signalingState === "stable" || pc.signalingState === "have-remote-offer") {
           await pc.setRemoteDescription(new RTCSessionDescription(offerObj));
-          processed.offer = true;
+          processed.offer = offerObj.sdp;
           await flushQueue(pc);
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
@@ -256,9 +259,6 @@ export default function CallModal({
         }
       } catch (e) {
         console.error("[WebRTC] applyOffer error:", e);
-        if (pc.signalingState === "stable") {
-          processed.offer = false;
-        }
       } finally {
         isSettingOffer = false;
       }
@@ -266,12 +266,12 @@ export default function CallModal({
 
     // ── Apply Remote Answer (Caller) ────────────────────────────────────────
     async function applyAnswer(pc: RTCPeerConnection, rawAnswer: any) {
-      if (processed.answer || isSettingAnswer || pc.signalingState === "closed") return;
+      if (isSettingAnswer || pc.signalingState === "closed") return;
       let answerObj = rawAnswer;
       if (typeof rawAnswer === "string") {
         try { answerObj = JSON.parse(rawAnswer); } catch {}
       }
-      if (!answerObj || !answerObj.sdp) return;
+      if (!answerObj || !answerObj.sdp || processed.answer === answerObj.sdp) return;
 
       if (pc.signalingState !== "have-local-offer") {
         console.log("[WebRTC] Caller: buffering answer, state is", pc.signalingState);
@@ -283,17 +283,15 @@ export default function CallModal({
       try {
         console.log("[WebRTC] Caller: setting remote answer");
         await pc.setRemoteDescription(new RTCSessionDescription(answerObj));
-        processed.answer = true;
+        processed.answer = answerObj.sdp;
         pendingRemoteAnswer = null;
+        iceRestartInProgress = false;
         await flushQueue(pc);
         applySenderBitrates(pc, callType === "video");
         if (isMountedRef.current) setStatus("connected");
         console.log("[WebRTC] Caller: connection successfully established!");
       } catch (e) {
         console.error("[WebRTC] applyAnswer error:", e);
-        if (pc.signalingState === "have-local-offer") {
-          processed.answer = false;
-        }
       } finally {
         isSettingAnswer = false;
       }
@@ -301,19 +299,22 @@ export default function CallModal({
 
     // ── ICE restart ─────────────────────────────────────────────────────────
     async function triggerIceRestart(pc: RTCPeerConnection) {
-      if (!isCaller || pc.signalingState === "closed") return;
+      if (!isCaller || iceRestartInProgress || pc.signalingState === "closed") return;
+      iceRestartInProgress = true;
       try {
         if (typeof pc.restartIce === "function") pc.restartIce();
         const offer = await pc.createOffer({ iceRestart: true });
         await pc.setLocalDescription(offer);
-        await fetch("/api/calls/signal", {
+        const response = await fetch("/api/calls/signal", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "set_offer", callId, offer: { type: "offer", sdp: offer.sdp } }),
           keepalive: true,
         });
+        if (!response.ok) throw new Error(`ICE restart signaling failed (${response.status}).`);
       } catch (e) {
         console.warn("[ICE] restart failed:", e);
+        iceRestartInProgress = false;
       }
     }
 
@@ -338,12 +339,12 @@ export default function CallModal({
       }
 
       // Receiver: receive offer
-      if (!isCaller && call.offer && !processed.offer) {
+      if (!isCaller && call.offer?.sdp && call.offer.sdp !== processed.offer) {
         await applyOffer(pc, call.offer);
       }
 
       // Caller: receive answer
-      if (isCaller && call.answer && !processed.answer) {
+      if (isCaller && call.answer?.sdp && call.answer.sdp !== processed.answer) {
         await applyAnswer(pc, call.answer);
       }
 
@@ -363,6 +364,7 @@ export default function CallModal({
 
     // ── Start ────────────────────────────────────────────────────────────────
     async function start() {
+      const iceConfigurationPromise = getIceConfiguration(myUsername);
       // 1. Get user media
       let stream: MediaStream;
       let gotVideo = callType === "video";
@@ -375,6 +377,14 @@ export default function CallModal({
       } catch (err) {
         console.error("[WebRTC] getUserMedia failed:", err);
         if (isMountedRef.current) setStatus("error");
+        void fetch("/api/calls/signal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "end", callId }),
+          keepalive: true,
+        }).catch((signalError) => {
+          console.warn("[WebRTC] Could not end call after media setup failed:", signalError);
+        });
         return;
       }
       if (!isMountedRef.current) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -388,7 +398,7 @@ export default function CallModal({
       }
 
       // 2. Build RTCPeerConnection
-      const pc = new RTCPeerConnection(ICE_SERVERS);
+      const pc = new RTCPeerConnection(await iceConfigurationPromise);
       pcRef.current = pc;
 
       // Add all tracks
@@ -433,6 +443,7 @@ export default function CallModal({
             break;
           case "failed":
           case "disconnected":
+            setStatus("connecting");
             triggerIceRestart(pc);
             break;
         }
@@ -449,6 +460,7 @@ export default function CallModal({
             if (remoteStreamRef.current) attachRemoteStream(remoteStreamRef.current);
             break;
           case "failed":
+            setStatus("connecting");
             triggerIceRestart(pc);
             break;
         }
@@ -484,7 +496,7 @@ export default function CallModal({
           console.log("[WebRTC] Caller: sending offer via set_offer");
 
           // Check if answer already arrived while offer was being created
-          if (pendingRemoteAnswer && !processed.answer && pc.signalingState === "have-local-offer") {
+          if (pendingRemoteAnswer && pc.signalingState === "have-local-offer") {
             await applyAnswer(pc, pendingRemoteAnswer);
           }
 

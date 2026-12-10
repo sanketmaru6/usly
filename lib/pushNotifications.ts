@@ -12,24 +12,28 @@ if (!global.mobilePushTokens) {
 
 export async function savePushToken(username: string, pushToken: string) {
   const uname = username.toLowerCase().trim();
-  if (!uname || !pushToken) return;
-
-  global.mobilePushTokens.set(uname, pushToken);
+  if (!uname || !pushToken) {
+    throw new Error("Username and push token are required.");
+  }
 
   try {
     const dbRes = await connectToDatabase();
-    if (dbRes.isConnected) {
-      await User.findOneAndUpdate(
-        { username: new RegExp(`^${uname}$`, "i") },
-        {
-          $set: { pushToken },
-          $setOnInsert: { username: uname, name: uname },
-        },
-        { upsert: true, setDefaultsOnInsert: true }
-      );
+    if (!dbRes.isConnected) {
+      throw new Error(dbRes.error || "Database is unavailable; push token was not saved.");
     }
+
+    await User.findOneAndUpdate(
+      { username: new RegExp(`^${uname}$`, "i") },
+      {
+        $set: { pushToken },
+        $setOnInsert: { username: uname, name: uname },
+      },
+      { upsert: true, setDefaultsOnInsert: true }
+    );
+    global.mobilePushTokens.set(uname, pushToken);
   } catch (err) {
-    console.warn("Failed to persist pushToken to DB:", err);
+    console.error("Failed to persist push token:", err);
+    throw err;
   }
 }
 
@@ -84,7 +88,7 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    const timeout = setTimeout(() => controller.abort(), 1500);
     let response: Response;
     try {
       response = await fetch("https://exp.host/--/api/v2/push/send", {

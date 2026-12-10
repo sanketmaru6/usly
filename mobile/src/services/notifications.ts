@@ -31,7 +31,7 @@ class MobileNotificationService {
   private activeCallNotificationId: string | null = null;
   private ringtoneActive = false;
 
-  async initialize(username?: string): Promise<string | null> {
+  async initialize(username?: string, requestPermission = true): Promise<string | null> {
     if (!this.initialized) {
       if (Platform.OS === "android") {
         // High-priority channel for incoming calls (lockscreen + vibration + sound)
@@ -74,7 +74,7 @@ class MobileNotificationService {
 
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
-    if (existingStatus !== "granted") {
+    if (existingStatus !== "granted" && requestPermission) {
       const { status } = await Notifications.requestPermissionsAsync();
       finalStatus = status;
     }
@@ -99,7 +99,7 @@ class MobileNotificationService {
       return token;
     } catch (error) {
       console.warn("Push token registration failed:", error);
-      return null;
+      throw error;
     }
   }
 

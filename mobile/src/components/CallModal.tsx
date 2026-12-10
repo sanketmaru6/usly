@@ -78,10 +78,13 @@ export default function CallModal({
   const callIdRef = useRef<string>(initialCall?.callId || "");
   const localStreamRef = useRef<any>(null);
   const remoteDescSetRef = useRef(false);
+  const remoteOfferSdpRef = useRef("");
+  const remoteAnswerSdpRef = useRef("");
   const pendingCandidatesRef = useRef<any[]>([]);
   const pendingLocalCandidatesRef = useRef<any[]>([]);
   const pendingCandidateKeysRef = useRef<Set<string>>(new Set());
   const applyingRemoteDescriptionRef = useRef(false);
+  const iceRestartInProgressRef = useRef(false);
   const callSignalingReadyRef = useRef(false);
   const processedCandidateKeysRef = useRef<Set<string>>(new Set());
   const durationRef = useRef(0);
@@ -171,10 +174,13 @@ export default function CallModal({
     if (!visible) return;
     closedRef.current = false;
     remoteDescSetRef.current = false;
+    remoteOfferSdpRef.current = "";
+    remoteAnswerSdpRef.current = "";
     pendingCandidatesRef.current = [];
     pendingLocalCandidatesRef.current = [];
     pendingCandidateKeysRef.current.clear();
     applyingRemoteDescriptionRef.current = false;
+    iceRestartInProgressRef.current = false;
     callSignalingReadyRef.current = false;
     processedCandidateKeysRef.current.clear();
     durationRef.current = 0;
@@ -239,6 +245,26 @@ export default function CallModal({
         const pc = createNativePeerConnection(iceConfiguration);
         pcRef.current = pc;
 
+        const restartIce = async () => {
+          if (!isCaller || iceRestartInProgressRef.current) return;
+          iceRestartInProgressRef.current = true;
+          setStatus("Reconnecting...");
+          try {
+            pc.restartIce?.();
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            await uslyApi.sendCallSignal({
+              action: "set_offer",
+              callId: callIdRef.current,
+              offer: { type: "offer", sdp: offer.sdp },
+            });
+          } catch (error) {
+            iceRestartInProgressRef.current = false;
+            setStatus("Connection failed. Check your network and try again.");
+            console.warn("Could not restart the call connection:", error);
+          }
+        };
+
         stream.getTracks().forEach((track: any) => {
           pc.addTrack(track, stream);
         });
@@ -258,6 +284,7 @@ export default function CallModal({
             stopNativeRingback();
           } else if (st === "disconnected" || st === "failed") {
             setStatus("Reconnecting...");
+            if (st === "failed") void restartIce();
           }
         };
 
@@ -277,7 +304,8 @@ export default function CallModal({
         const applyOfferAndAnswer = async (offer: any) => {
           if (
             !offer ||
-            remoteDescSetRef.current ||
+            !offer.sdp ||
+            remoteOfferSdpRef.current === offer.sdp ||
             applyingRemoteDescriptionRef.current
           ) {
             return;
@@ -286,6 +314,7 @@ export default function CallModal({
           try {
             await pc.setRemoteDescription(createSessionDescription(offer));
             remoteDescSetRef.current = true;
+            remoteOfferSdpRef.current = offer.sdp;
           } finally {
             applyingRemoteDescriptionRef.current = false;
           }
@@ -348,13 +377,15 @@ export default function CallModal({
             if (
               isCaller &&
               call.answer &&
-              !remoteDescSetRef.current &&
+              call.answer.sdp !== remoteAnswerSdpRef.current &&
               !applyingRemoteDescriptionRef.current
             ) {
               applyingRemoteDescriptionRef.current = true;
               try {
                 await pc.setRemoteDescription(createSessionDescription(call.answer));
                 remoteDescSetRef.current = true;
+                remoteAnswerSdpRef.current = call.answer.sdp;
+                iceRestartInProgressRef.current = false;
               } finally {
                 applyingRemoteDescriptionRef.current = false;
               }
@@ -366,7 +397,7 @@ export default function CallModal({
             if (
               !isCaller &&
               call.offer &&
-              !remoteDescSetRef.current &&
+              call.offer.sdp !== remoteOfferSdpRef.current &&
               !applyingRemoteDescriptionRef.current
             ) {
               await applyOfferAndAnswer(call.offer);
@@ -383,6 +414,11 @@ export default function CallModal({
       } catch (err) {
         console.warn("Call setup error:", err);
         setStatus(err instanceof Error ? err.message : "Call setup failed.");
+        void uslyApi
+          .sendCallSignal({ action: "end", callId: callIdRef.current })
+          .catch((signalError) => {
+            console.warn("Could not end call after setup failed:", signalError);
+          });
       }
     };
 
@@ -421,7 +457,7 @@ export default function CallModal({
       isCaller &&
       latestSignal.answer &&
       pcRef.current &&
-      !remoteDescSetRef.current &&
+      latestSignal.answer.sdp !== remoteAnswerSdpRef.current &&
       !applyingRemoteDescriptionRef.current
     ) {
       applyingRemoteDescriptionRef.current = true;
@@ -429,6 +465,8 @@ export default function CallModal({
         .setRemoteDescription(createSessionDescription(latestSignal.answer))
         .then(() => {
           remoteDescSetRef.current = true;
+          remoteAnswerSdpRef.current = latestSignal.answer.sdp;
+          iceRestartInProgressRef.current = false;
           return flushPendingCandidates();
         })
         .then(() => {

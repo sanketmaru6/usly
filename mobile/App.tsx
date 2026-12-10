@@ -194,12 +194,43 @@ export default function App() {
     [profile?.username, updateCurrentThreadMessages]
   );
 
+  useEffect(() => {
+    if (!profile?.username) return;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      appStateRef.current = nextState;
+      if (nextState !== "active") return;
+
+      void mobileNotifications.initialize(profile.username, false).catch((error) => {
+        console.warn("Could not refresh notification registration:", error);
+      });
+      void refreshHubData();
+      const partner = activePartnerRef.current;
+      if (partner) void loadMessages(partner.username);
+    });
+
+    return () => subscription.remove();
+  }, [profile?.username, refreshHubData, loadMessages]);
+
   // Register push notifications + listen for notification taps / Answer & Decline actions
   useEffect(() => {
     if (!profile?.username) return;
-    void mobileNotifications.initialize(profile.username).catch((error) => {
-      console.warn("Could not initialize notifications:", error);
-    });
+    void mobileNotifications
+      .initialize(profile.username)
+      .then((token) => {
+        if (!token) {
+          Alert.alert(
+            "Notifications are off",
+            "Allow notifications for Usly so you can receive messages and calls when the app is closed."
+          );
+        }
+      })
+      .catch((error) => {
+        console.warn("Could not initialize notifications:", error);
+        Alert.alert(
+          "Notifications unavailable",
+          error instanceof Error ? error.message : "Could not register push notifications."
+        );
+      });
 
     const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
       const notificationId = response.notification.request.identifier;
@@ -289,6 +320,18 @@ export default function App() {
     const sub = Notifications.addNotificationResponseReceivedListener(
       handleNotificationResponse
     );
+    const receivedSub = Notifications.addNotificationReceivedListener((notification) => {
+      const data: any = notification.request.content.data || {};
+      if (data.kind !== "message" || !data.senderUsername) return;
+
+      void refreshHubData();
+      if (
+        activePartnerRef.current?.username.toLowerCase() ===
+        String(data.senderUsername).toLowerCase()
+      ) {
+        void loadMessages(activePartnerRef.current.username);
+      }
+    });
     void Notifications.getLastNotificationResponseAsync()
       .then(async (response) => {
         if (response) handleNotificationResponse(response);
@@ -298,7 +341,10 @@ export default function App() {
         console.warn("Could not restore notification response:", error);
       });
 
-    return () => sub.remove();
+    return () => {
+      sub.remove();
+      receivedSub.remove();
+    };
   }, [
     profile?.username,
     loadMessages,
