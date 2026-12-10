@@ -171,9 +171,11 @@ export async function POST(req: NextRequest) {
 
     await sendMobilePush({
       toUsername: rUname,
-      title: `💬 ${senderName || sUname}`,
+      title: type === "love_ping" ? `💖 ${senderName || sUname}` : `💬 ${senderName || sUname}`,
+      subtitle: type === "love_ping" ? "Love Ping" : `@${sUname}`,
       body: pushBody,
-      channelId: "messages",
+      channelId: type === "love_ping" ? "love_pings" : "messages",
+      categoryId: "message",
       priority: "high",
       data: {
         kind: "message",

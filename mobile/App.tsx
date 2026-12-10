@@ -40,6 +40,24 @@ function mergeMessages(current: MessageItem[], incoming: MessageItem[]) {
     .slice(-MESSAGE_CACHE_LIMIT);
 }
 
+function areMessagesEqual(a: MessageItem[], b: MessageItem[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const mA = a[i];
+    const mB = b[i];
+    if (
+      mA.id !== mB.id ||
+      mA.content !== mB.content ||
+      mA.type !== mB.type ||
+      (mA.reactions?.length || 0) !== (mB.reactions?.length || 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export default function App() {
   const [ready, setReady] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -52,6 +70,7 @@ export default function App() {
   const [searchResults, setSearchResults] = useState<UserContact[]>([]);
 
   const [activePartner, setActivePartner] = useState<UserContact | null>(null);
+  const [hubTab, setHubTab] = useState<"chats" | "requests" | "search" | "profile">("chats");
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [heartTrigger, setHeartTrigger] = useState(0);
 
@@ -66,6 +85,10 @@ export default function App() {
   const messagesRef = useRef<MessageItem[]>([]);
   activePartnerRef.current = activePartner;
   messagesRef.current = messages;
+
+  useEffect(() => {
+    mobileNotifications.setActiveChatPartner(activePartner?.username ?? null);
+  }, [activePartner?.username]);
 
   // Bootstrap persisted profile, theme, and API base URL
   useEffect(() => {
@@ -107,8 +130,18 @@ export default function App() {
         return null;
       }),
     ]);
-    if (convRes) setConversations(convRes.conversations || []);
-    if (reqRes) setRequests(reqRes.incomingPending || []);
+    if (convRes) {
+      const nextConvs = convRes.conversations || [];
+      setConversations((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextConvs) ? prev : nextConvs
+      );
+    }
+    if (reqRes) {
+      const nextReqs = reqRes.incomingPending || [];
+      setRequests((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextReqs) ? prev : nextReqs
+      );
+    }
   }, [profile?.username]);
 
   const updateCurrentThreadMessages = useCallback(
@@ -129,6 +162,9 @@ export default function App() {
             message.receiverUsername.toLowerCase() === profile.username.toLowerCase())
       );
       const merged = mergeMessages(currentThread, incoming);
+      if (areMessagesEqual(messagesRef.current, merged)) {
+        return;
+      }
       messagesRef.current = merged;
       setMessages(merged);
       void AsyncStorage.setItem(
@@ -146,18 +182,20 @@ export default function App() {
       if (!profile?.username) return;
 
       let serverRefreshSucceeded = false;
-      const cacheKey = getMessageCacheKey(profile.username, partnerUsername);
-      void AsyncStorage.getItem(cacheKey)
-        .then((cached) => {
-          if (!cached || serverRefreshSucceeded) return;
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed)) {
-            updateCurrentThreadMessages(partnerUsername, parsed);
-          }
-        })
-        .catch((error) => {
-          console.warn("Could not restore cached chat messages:", error);
-        });
+      if (messagesRef.current.length === 0) {
+        const cacheKey = getMessageCacheKey(profile.username, partnerUsername);
+        void AsyncStorage.getItem(cacheKey)
+          .then((cached) => {
+            if (!cached || serverRefreshSucceeded) return;
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed)) {
+              updateCurrentThreadMessages(partnerUsername, parsed);
+            }
+          })
+          .catch((error) => {
+            console.warn("Could not restore cached chat messages:", error);
+          });
+      }
 
       try {
         const res = await uslyApi.getMessages(profile.username, partnerUsername);
@@ -176,6 +214,7 @@ export default function App() {
       appStateRef.current = nextState;
       if (nextState !== "active") return;
 
+      void mobileNotifications.clearBadge();
       void mobileNotifications.initialize(profile.username, false).catch((error) => {
         console.warn("Could not refresh notification registration:", error);
       });
@@ -215,7 +254,37 @@ export default function App() {
 
       const data: any = response.notification.request.content.data || {};
 
-      if (data.kind === "message" && data.senderUsername) {
+      // Handle inline Quick Reply from notification shade
+      if (
+        response.actionIdentifier === "reply" &&
+        "userText" in response &&
+        typeof response.userText === "string" &&
+        response.userText.trim() &&
+        data.senderUsername
+      ) {
+        const replyText = response.userText.trim();
+        void uslyApi
+          .sendMessage({
+            senderUsername: profile.username,
+            senderName: profile.name,
+            senderAvatar: profile.avatar,
+            receiverUsername: String(data.senderUsername),
+            type: "text",
+            content: replyText,
+          })
+          .then((res) => {
+            if (res.message) {
+              updateCurrentThreadMessages(String(data.senderUsername), [res.message]);
+            }
+            void refreshHubData();
+          })
+          .catch((err) => {
+            console.warn("Quick reply failed:", err);
+          });
+        return;
+      }
+
+      if ((data.kind === "message" || data.kind === "request_accepted") && data.senderUsername) {
         const contact: UserContact = {
           username: data.senderUsername,
           name: data.senderName || data.senderUsername,
@@ -322,7 +391,8 @@ export default function App() {
               msg.senderUsername,
               msg.content,
               msg.type,
-              isBg
+              isBg,
+              msg.id
             );
 
             if (msg.type === "love_ping") {
@@ -373,9 +443,9 @@ export default function App() {
     return () => unsub();
   }, [profile?.username, refreshHubData, updateCurrentThreadMessages]);
 
-  // Keep the open conversation fresh when an SSE event is missed across server instances.
+  // Keep the open conversation fresh ONLY when SSE stream is disconnected.
   useEffect(() => {
-    if (!profile?.username || !activePartner?.username) return;
+    if (!profile?.username || !activePartner?.username || streamConnected) return;
     let cancelled = false;
     let requestInFlight = false;
 
@@ -389,26 +459,27 @@ export default function App() {
       }
     };
 
-    const timer = setInterval(syncOpenConversation, 5000);
+    const timer = setInterval(syncOpenConversation, 12000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.username, activePartner?.username, loadMessages]);
+  }, [profile?.username, activePartner?.username, streamConnected, loadMessages]);
 
-  // Reconcile conversation previews and requests when SSE is unavailable.
+  // Reconcile conversation previews and requests ONLY when SSE is unavailable.
   useEffect(() => {
-    if (!profile?.username) return;
+    if (!profile?.username || streamConnected) return;
     const timer = setInterval(() => {
       if (appStateRef.current !== "active") return;
       void refreshHubData();
-    }, 15000);
+    }, 20000);
     return () => clearInterval(timer);
-  }, [profile?.username, refreshHubData]);
+  }, [profile?.username, streamConnected, refreshHubData]);
 
-  // Search users live
+  // Search users only when the Search tab is active or a query is entered
   useEffect(() => {
     if (!profile?.username) return;
+    if (hubTab !== "search" && !searchQuery.trim()) return;
     const t = setTimeout(async () => {
       const res = await uslyApi
         .searchUsers(searchQuery, profile.username)
@@ -416,7 +487,7 @@ export default function App() {
       setSearchResults(res.users || []);
     }, 250);
     return () => clearTimeout(t);
-  }, [searchQuery, profile?.username]);
+  }, [searchQuery, profile?.username, hubTab]);
 
   const handleLoginSuccess = async (newProfile: UserProfile) => {
     await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(newProfile));
@@ -445,6 +516,7 @@ export default function App() {
     setActivePartner(contact);
     messagesRef.current = [];
     setMessages([]);
+    void mobileNotifications.clearBadge();
     await loadMessages(contact.username);
   };
 
@@ -552,6 +624,7 @@ export default function App() {
           onRefresh={refreshHubData}
           onOpenProfileEdit={() => setProfileEditOpen(true)}
           onLogout={handleLogout}
+          onTabChange={setHubTab}
         />
       )}
 

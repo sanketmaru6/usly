@@ -6,33 +6,82 @@ import Constants from "expo-constants";
 import { uslyApi } from "./api";
 import { getPingOptionFromContent } from "../constants/lovePings";
 
-// Show notifications even when app is in foreground
+let activeChatPartnerUsername: string | null = null;
+
+// Show notifications when app is in foreground unless user is already in that exact chat
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
+  handleNotification: async (notification) => {
+    const data: any = notification.request.content.data || {};
+    const senderUsername =
+      typeof data.senderUsername === "string" ? data.senderUsername.toLowerCase() : null;
+    const isViewingSameChat =
+      Boolean(activeChatPartnerUsername) &&
+      Boolean(senderUsername) &&
+      activeChatPartnerUsername === senderUsername;
+
+    return {
+      shouldShowAlert: !isViewingSameChat,
+      shouldPlaySound: !isViewingSameChat,
+      shouldSetBadge: !isViewingSameChat,
+      shouldShowBanner: !isViewingSameChat,
+      shouldShowList: !isViewingSameChat,
+    };
+  },
 });
 
 class MobileNotificationService {
   private initialized = false;
+  private tokenListenerSub: Notifications.EventSubscription | null = null;
+
+  setActiveChatPartner(username: string | null) {
+    activeChatPartnerUsername = username ? username.toLowerCase().trim() : null;
+  }
+
+  async clearBadge() {
+    await Notifications.setBadgeCountAsync(0).catch(() => {});
+  }
 
   async initialize(username?: string, requestPermission = true): Promise<string | null> {
     if (!this.initialized) {
       if (Platform.OS === "android") {
-        // High-priority channel for chat messages & love pings
+        // MAX importance ensures heads-up banners & lockscreen notifications even when app is closed
         await Notifications.setNotificationChannelAsync("messages", {
-          name: "Messages & Love Pings",
-          importance: Notifications.AndroidImportance.HIGH,
-          vibrationPattern: [0, 90, 50, 90],
-          lightColor: "#9333EA",
+          name: "Messages & Requests",
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: [0, 100, 60, 100],
+          enableVibrate: true,
+          showBadge: true,
+          lightColor: "#FF4B72",
+          lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+          sound: "default",
+        });
+
+        await Notifications.setNotificationChannelAsync("love_pings", {
+          name: "Love Pings",
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: [0, 140, 80, 200, 80, 140],
+          enableVibrate: true,
+          showBadge: true,
+          lightColor: "#FF2E63",
           lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
           sound: "default",
         });
       }
+
+      // Quick Reply action from notification shade
+      await Notifications.setNotificationCategoryAsync("message", [
+        {
+          identifier: "reply",
+          buttonTitle: "Reply",
+          textInput: {
+            submitButtonTitle: "Send",
+            placeholder: "Type a reply...",
+          },
+          options: {
+            opensAppToForeground: false,
+          },
+        },
+      ]).catch(() => {});
 
       this.initialized = true;
     }
@@ -40,7 +89,13 @@ class MobileNotificationService {
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
     if (existingStatus !== "granted" && requestPermission) {
-      const { status } = await Notifications.requestPermissionsAsync();
+      const { status } = await Notifications.requestPermissionsAsync({
+        ios: {
+          allowAlert: true,
+          allowBadge: true,
+          allowSound: true,
+        },
+      });
       finalStatus = status;
     }
     if (finalStatus !== "granted") {
@@ -49,6 +104,12 @@ class MobileNotificationService {
     }
 
     if (!Device.isDevice) return null;
+
+    if (username && !this.tokenListenerSub) {
+      this.tokenListenerSub = Notifications.addPushTokenListener(() => {
+        void this.initialize(username, false).catch(() => {});
+      });
+    }
 
     try {
       const projectId =
@@ -81,7 +142,8 @@ class MobileNotificationService {
     senderUsername: string,
     content: string,
     type: "text" | "voice" | "image" | "love_ping" | "sticker" | "question" = "text",
-    isAppBackgrounded: boolean = false
+    isAppBackgrounded: boolean = false,
+    messageId?: string
   ) {
     // Tactile haptic feedback (heartbeat double-tap for love pings)
     if (type === "love_ping") {
@@ -105,15 +167,22 @@ class MobileNotificationService {
       displayBody = "🎤 Sent you a voice message";
     } else if (type === "sticker") {
       displayBody = `✨ Sent a sticker: ${content}`;
+    } else if (type === "question") {
+      displayBody = `❓ ${content}`;
     }
 
     await Notifications.scheduleNotificationAsync({
+      ...(messageId ? { identifier: `msg_${messageId}` } : {}),
       content: {
-        title: `💬 ${senderName}`,
+        title: type === "love_ping" ? `💖 ${senderName}` : `💬 ${senderName}`,
+        subtitle: type === "love_ping" ? "Love Ping" : `@${senderUsername}`,
         body: displayBody,
         sound: "default",
-        data: { kind: "message", senderUsername, senderName },
-        ...(Platform.OS === "android" ? { channelId: "messages" } : {}),
+        categoryIdentifier: "message",
+        data: { kind: "message", senderUsername, senderName, messageId },
+        ...(Platform.OS === "android"
+          ? { channelId: type === "love_ping" ? "love_pings" : "messages" }
+          : {}),
       },
       trigger: null,
     }).catch((error) => {

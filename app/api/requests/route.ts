@@ -262,6 +262,22 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Request not found." }, { status: 404 });
       }
       const accepted = signalingStore.acceptRequest(requestId, senderUsername, receiverUsername);
+      if (senderUsername && receiverUsername) {
+        const sU = senderUsername.toLowerCase().trim();
+        const rU = receiverUsername.toLowerCase().trim();
+        await sendMobilePush({
+          toUsername: sU,
+          title: "💞 Request Accepted!",
+          body: `${rU} accepted your Usly connection request. Tap to chat!`,
+          channelId: "messages",
+          priority: "high",
+          data: {
+            kind: "request_accepted",
+            senderUsername: rU,
+            senderName: rU,
+          },
+        });
+      }
       return NextResponse.json({ success: true, request: accepted });
     }
 

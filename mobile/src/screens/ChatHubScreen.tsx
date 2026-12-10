@@ -44,6 +44,7 @@ interface Props {
   onRefresh: () => Promise<void>;
   onOpenProfileEdit: () => void;
   onLogout: () => void;
+  onTabChange?: (tab: HubTab) => void;
 }
 
 function getRemainingTime48h(createdAt?: string) {
@@ -76,9 +77,15 @@ export default function ChatHubScreen({
   onRefresh,
   onOpenProfileEdit,
   onLogout,
+  onTabChange,
 }: Props) {
   const [activeTab, setActiveTab] = useState<HubTab>("chats");
   const [refreshing, setRefreshing] = useState(false);
+
+  const handleTabSelect = (tab: HubTab) => {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -290,7 +297,7 @@ export default function ChatHubScreen({
 
       <View style={styles.tabBar}>
         <TouchableOpacity
-          onPress={() => setActiveTab("chats")}
+          onPress={() => handleTabSelect("chats")}
           style={[styles.tab, activeTab === "chats" && styles.tabActive]}
         >
           <MessageCircle
@@ -302,7 +309,7 @@ export default function ChatHubScreen({
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
-          onPress={() => setActiveTab("requests")}
+          onPress={() => handleTabSelect("requests")}
           style={[styles.tab, activeTab === "requests" && styles.tabActive]}
         >
           <Users
@@ -314,7 +321,7 @@ export default function ChatHubScreen({
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
-          onPress={() => setActiveTab("search")}
+          onPress={() => handleTabSelect("search")}
           style={[styles.tab, activeTab === "search" && styles.tabActive]}
         >
           <Search
@@ -326,7 +333,7 @@ export default function ChatHubScreen({
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
-          onPress={() => setActiveTab("profile")}
+          onPress={() => handleTabSelect("profile")}
           style={[styles.tab, activeTab === "profile" && styles.tabActive]}
         >
           <User

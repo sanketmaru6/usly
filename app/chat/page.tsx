@@ -672,6 +672,7 @@ export default function ChatPage() {
     let reconnectTimeout: NodeJS.Timeout | null = null;
     let reconnectDelay = 1000; // Start at 1s, exponential backoff
     let isMounted = true;
+    let sseConnected = false;
 
     const refreshConversations = async () => {
       try {
@@ -703,6 +704,9 @@ export default function ChatPage() {
               }
 
               const merged = [...updatedFromApi, ...preservedLocalContacts];
+              if (JSON.stringify(prev) === JSON.stringify(merged)) {
+                return prev;
+              }
               localStorage.setItem(
                 `usly_contacts_${currentUser.username}`,
                 JSON.stringify(merged)
@@ -727,10 +731,12 @@ export default function ChatPage() {
         eventSource = new EventSource(`/api/calls/stream?username=${currentUser.username}`);
 
         eventSource.onopen = () => {
+          sseConnected = true;
           reconnectDelay = 1000; // Reset delay on successful connect
         };
 
         eventSource.onerror = () => {
+          sseConnected = false;
           if (!isMounted) return;
           if (eventSource) {
             eventSource.close();
@@ -931,6 +937,7 @@ export default function ChatPage() {
     setupSSE();
 
     const poll = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
         // 1. Fetch Conversations & Requests
         refreshConversations();
@@ -945,6 +952,9 @@ export default function ChatPage() {
             const apiSent = reqData.outgoingPending.map((r: any) => (r.receiverUsername || "").toLowerCase());
             setSentRequestUsernames((prev) => {
               const merged = Array.from(new Set([...prev, ...apiSent]));
+              if (merged.length === prev.length && merged.every((v, i) => v === prev[i])) {
+                return prev;
+              }
               if (currentUserRef.current) {
                 localStorage.setItem(
                   `usly_sent_requests_${currentUserRef.current.username.toLowerCase()}`,
@@ -1015,13 +1025,22 @@ export default function ChatPage() {
       }
     };
 
-    poll();
-    const interval = setInterval(poll, 1000);
+    let pollTimer: NodeJS.Timeout | null = null;
+    const scheduleNextPoll = () => {
+      if (!isMounted) return;
+      const delay = sseConnected ? 15000 : 4000;
+      pollTimer = setTimeout(async () => {
+        await poll();
+        scheduleNextPoll();
+      }, delay);
+    };
+
+    poll().then(scheduleNextPoll);
     return () => {
       isMounted = false;
       if (eventSource) eventSource.close();
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      clearInterval(interval);
+      if (pollTimer) clearTimeout(pollTimer);
     };
   }, [currentUser?.username]);
 
@@ -1067,6 +1086,9 @@ export default function ChatPage() {
               return (a.name || "").localeCompare(b.name || "");
             });
 
+            if (JSON.stringify(prev) === JSON.stringify(merged)) {
+              return prev;
+            }
             // Store persistently in local device!
             localStorage.setItem(
               `usly_directory_users_${cleanUsername}`,
@@ -1082,9 +1104,10 @@ export default function ChatPage() {
   }, [searchQuery]);
 
   useEffect(() => {
+    if (activeTab !== "search") return;
     fetchSearch();
-    // Auto-poll search/directory every 4 seconds when in search or messages tab
-    const interval = setInterval(fetchSearch, 4000);
+    // Auto-poll search/directory every 10 seconds only while on the search tab
+    const interval = setInterval(fetchSearch, 10000);
     return () => clearInterval(interval);
   }, [fetchSearch, activeTab]);
 

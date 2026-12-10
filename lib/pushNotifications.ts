@@ -41,9 +41,6 @@ export async function getPushToken(username: string): Promise<string | null> {
   const uname = username.toLowerCase().trim();
   if (!uname) return null;
 
-  const cached = global.mobilePushTokens.get(uname);
-  if (cached) return cached;
-
   try {
     const dbRes = await connectToDatabase();
     if (dbRes.isConnected) {
@@ -54,6 +51,7 @@ export async function getPushToken(username: string): Promise<string | null> {
         global.mobilePushTokens.set(uname, user.pushToken);
         return user.pushToken;
       }
+      return null;
     } else {
       console.warn("Could not retrieve push token because the database is unavailable.");
     }
@@ -61,18 +59,55 @@ export async function getPushToken(username: string): Promise<string | null> {
     console.warn("Failed to retrieve push token:", error);
   }
 
-  return null;
+  return global.mobilePushTokens.get(uname) || null;
+}
+
+export async function clearPushToken(username: string) {
+  const uname = username.toLowerCase().trim();
+  if (!uname) return;
+  global.mobilePushTokens.delete(uname);
+  try {
+    const dbRes = await connectToDatabase();
+    if (dbRes.isConnected) {
+      await User.updateOne(
+        { username: new RegExp(`^${uname}$`, "i") },
+        { $set: { pushToken: "" } }
+      );
+    }
+  } catch (error) {
+    console.warn("Failed to clear stale push token:", error);
+  }
 }
 
 export interface ExpoPushPayload {
   toUsername: string;
   title: string;
+  subtitle?: string;
   body: string;
-  channelId: "calls" | "messages";
+  channelId: "calls" | "messages" | "love_pings";
   priority?: "default" | "normal" | "high";
   ttl?: number;
   categoryId?: string;
+  badge?: number;
   data?: Record<string, any>;
+}
+
+function sanitizePushData(data?: Record<string, any>): Record<string, any> {
+  if (!data) return {};
+  const sanitized: Record<string, any> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined || value === null) continue;
+    // FCM/Expo push data has a strict 4KB limit; never send base64 data URIs in push payloads.
+    if (
+      key === "senderAvatar" &&
+      typeof value === "string" &&
+      (value.startsWith("data:") || value.length > 500)
+    ) {
+      continue;
+    }
+    sanitized[key] = value;
+  }
+  return sanitized;
 }
 
 export async function sendMobilePush(payload: ExpoPushPayload) {
@@ -88,7 +123,7 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1500);
+    const timeout = setTimeout(() => controller.abort(), 8000);
     let response: Response;
     try {
       response = await fetch("https://exp.host/--/api/v2/push/send", {
@@ -101,13 +136,16 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
         body: JSON.stringify({
           to: token,
           title: payload.title,
+          ...(payload.subtitle ? { subtitle: payload.subtitle } : {}),
           body: payload.body,
           sound: "default",
           priority: payload.priority || "high",
           ttl: payload.ttl ?? (payload.channelId === "calls" ? 60 : 86400),
           channelId: payload.channelId,
           categoryId: payload.categoryId,
-          data: payload.data || {},
+          badge: payload.badge ?? 1,
+          mutableContent: true,
+          data: sanitizePushData(payload.data),
         }),
         signal: controller.signal,
       });
@@ -115,7 +153,7 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
       clearTimeout(timeout);
     }
 
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     const tickets = Array.isArray(result?.data) ? result.data : [result?.data];
     const rejectedTicket = tickets.find((ticket: any) => ticket?.status === "error");
     if (!response.ok || rejectedTicket) {
@@ -123,6 +161,9 @@ export async function sendMobilePush(payload: ExpoPushPayload) {
         "Expo push notification was rejected:",
         rejectedTicket?.message || response.status
       );
+      if (rejectedTicket?.details?.error === "DeviceNotRegistered") {
+        await clearPushToken(payload.toUsername);
+      }
     }
   } catch (err) {
     console.warn("Expo push send error:", err);
