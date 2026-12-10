@@ -283,7 +283,22 @@ export default function App() {
         serverRefreshSucceeded = true;
         syncedThreadsRef.current.add(partnerKey);
         if (res.messages && res.messages.length > 0) {
+          const existingIds = new Set(existingThread.map((m) => m.id));
+          const newPartnerMsgs = res.messages.filter(
+            (m) =>
+              !existingIds.has(m.id) &&
+              m.senderUsername.toLowerCase() !== profile.username.toLowerCase()
+          );
           updateCurrentThreadMessages(partnerKey, res.messages);
+          const latest = res.messages[res.messages.length - 1];
+          if (latest) updateConversationPreview(latest, partnerKey);
+          if (incremental && newPartnerMsgs.length > 0 && activePartnerRef.current?.username.toLowerCase() === partnerKey) {
+            const newest = newPartnerMsgs[newPartnerMsgs.length - 1];
+            if (newest.type === "love_ping") {
+              setHeartTrigger((t) => t + 1);
+            }
+            void mobileNotifications.triggerLoveHaptic();
+          }
         }
       } catch (error) {
         console.warn("Could not refresh messages:", error);
@@ -577,7 +592,7 @@ export default function App() {
       }
     };
 
-    const timer = setInterval(syncOpenConversation, 2500);
+    const timer = setInterval(syncOpenConversation, 1000);
     return () => {
       cancelled = true;
       clearInterval(timer);

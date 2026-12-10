@@ -1026,6 +1026,7 @@ export default function ChatPage() {
     };
 
     let pollTimer: NodeJS.Timeout | null = null;
+    let activeChatTimer: NodeJS.Timeout | null = null;
     const scheduleNextPoll = () => {
       if (!isMounted) return;
       const delay = sseConnected ? 15000 : 4000;
@@ -1035,12 +1036,58 @@ export default function ChatPage() {
       }, delay);
     };
 
+    const syncActiveChatFast = async () => {
+      if (!isMounted || (typeof document !== "undefined" && document.hidden)) return;
+      const currentSelected = selectedUserRef.current;
+      if (!currentSelected) return;
+      const myUname = currentUser.username.toLowerCase();
+      const partnerUname = currentSelected.username.toLowerCase();
+      try {
+        const msgRes = await fetch(
+          `/api/messages?myUsername=${myUname}&partnerUsername=${partnerUname}`
+        );
+        if (!msgRes.ok) return;
+        const msgData = await msgRes.json();
+        if (
+          msgData.messages &&
+          Array.isArray(msgData.messages) &&
+          selectedUserRef.current?.username.toLowerCase() === partnerUname
+        ) {
+          const dbMessages: MessageItem[] = msgData.messages;
+          setMessages((prev) => {
+            if (selectedUserRef.current?.username.toLowerCase() !== partnerUname) return prev;
+            const newPartnerMsgs = dbMessages.filter(
+              (m) =>
+                m.senderUsername?.toLowerCase() === partnerUname &&
+                !prev.some((p) => p.id === m.id)
+            );
+            if (newPartnerMsgs.length > 0 && prev.length > 0) {
+              const latestMsg = newPartnerMsgs[newPartnerMsgs.length - 1];
+              soundFX.playChatSound();
+              if (isLoveMessage(latestMsg.content, latestMsg.type)) {
+                setTriggerHeart(Date.now());
+              }
+            }
+            const finalMessages = reconcileMessages(prev, dbMessages, myUname);
+            if (areMessagesEqual(prev, finalMessages)) return prev;
+            localStorage.setItem(
+              `usly_msgs_${myUname}_${partnerUname}`,
+              JSON.stringify(finalMessages)
+            );
+            return finalMessages;
+          });
+        }
+      } catch {}
+    };
+
     poll().then(scheduleNextPoll);
+    activeChatTimer = setInterval(syncActiveChatFast, 2000);
     return () => {
       isMounted = false;
       if (eventSource) eventSource.close();
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (pollTimer) clearTimeout(pollTimer);
+      if (activeChatTimer) clearInterval(activeChatTimer);
     };
   }, [currentUser?.username]);
 

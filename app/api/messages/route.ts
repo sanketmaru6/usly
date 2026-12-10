@@ -38,8 +38,8 @@ export async function GET(req: NextRequest) {
       }
 
       const messages = await Message.find(query)
-        .sort({ createdAt: 1 })
-        .limit(1000)
+        .sort({ createdAt: -1 })
+        .limit(sinceDate ? 200 : 150)
         .lean();
 
       if (messages && messages.length > 0) {
@@ -68,6 +68,8 @@ export async function GET(req: NextRequest) {
   const memMessages = signalingStore.getMessagesBetween(myUsername, partnerUsername) || [];
   for (const m of memMessages) {
     if (m && m.id && !allMessagesMap.has(m.id)) {
+      const mTime = m.createdAt ? new Date(m.createdAt).getTime() : 0;
+      if (sinceDate && mTime <= sinceDate.getTime()) continue;
       allMessagesMap.set(m.id, {
         id: m.id,
         senderUsername: (m.senderUsername || "").toLowerCase(),
@@ -146,7 +148,7 @@ export async function POST(req: NextRequest) {
       content,
       audioDuration: audioDuration || 0,
       reactions: [],
-      createdAt: new Date().toISOString(),
+      createdAt: saved.createdAt ? new Date(saved.createdAt).toISOString() : new Date().toISOString(),
     };
 
     // ── STEP 2: Store in-memory for real-time SSE broadcast ──
@@ -176,24 +178,27 @@ export async function POST(req: NextRequest) {
           })
         : undefined;
 
-    await sendMobilePush({
-      toUsername: rUname,
-      title: type === "love_ping" ? `💖 ${senderName || sUname}` : `💬 ${senderName || sUname}`,
-      subtitle: type === "love_ping" ? "Love Ping" : `@${sUname}`,
-      body: pushBody,
-      channelId: type === "love_ping" ? "love_pings" : "messages",
-      categoryId: "message",
-      priority: "high",
-      data: {
-        kind: "message",
-        senderUsername: sUname,
-        senderName: senderName || sUname,
-        senderAvatar: newMessage.senderAvatar,
-        messageId: newMessage.id,
-        type: type || "text",
-        ...(messagePreview ? { messagePreview } : {}),
-      },
-    });
+    await Promise.race([
+      sendMobilePush({
+        toUsername: rUname,
+        title: type === "love_ping" ? `💖 ${senderName || sUname}` : `💬 ${senderName || sUname}`,
+        subtitle: type === "love_ping" ? "Love Ping" : `@${sUname}`,
+        body: pushBody,
+        channelId: type === "love_ping" ? "love_pings" : "messages",
+        categoryId: "message",
+        priority: "high",
+        data: {
+          kind: "message",
+          senderUsername: sUname,
+          senderName: senderName || sUname,
+          senderAvatar: newMessage.senderAvatar,
+          messageId: newMessage.id,
+          type: type || "text",
+          ...(messagePreview ? { messagePreview } : {}),
+        },
+      }),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
 
     return NextResponse.json({ success: true, message: newMessage });
   } catch (error: any) {
