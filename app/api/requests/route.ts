@@ -1,5 +1,5 @@
 import { NextResponse, NextRequest } from "next/server";
-import { connectToDatabase } from "@/lib/db";
+import { connectToDatabase, getDatabaseUnavailableMessage } from "@/lib/db";
 import { FriendRequest } from "@/lib/models/FriendRequest";
 import { User } from "@/lib/models/User";
 import { signalingStore } from "@/lib/signalingStore";
@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
     const dbRes = await connectToDatabase();
     if (!dbRes.isConnected) {
       return NextResponse.json(
-        { error: "Shared database is unavailable; requests cannot be synchronized." },
+        { error: getDatabaseUnavailableMessage(dbRes.error) },
         { status: 503 }
       );
     }
@@ -187,7 +187,7 @@ export async function POST(req: NextRequest) {
       const dbRes = await connectToDatabase();
       if (!dbRes.isConnected) {
         return NextResponse.json(
-          { error: "Shared database is unavailable; request was not sent." },
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
           { status: 503 }
         );
       }
@@ -231,7 +231,7 @@ export async function POST(req: NextRequest) {
       const dbRes = await connectToDatabase();
       if (!dbRes.isConnected) {
         return NextResponse.json(
-          { error: "Shared database is unavailable; request was not accepted." },
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
           { status: 503 }
         );
       }
@@ -261,7 +261,7 @@ export async function POST(req: NextRequest) {
       const dbRes = await connectToDatabase();
       if (!dbRes.isConnected) {
         return NextResponse.json(
-          { error: "Shared database is unavailable; request was not declined." },
+          { error: getDatabaseUnavailableMessage(dbRes.error) },
           { status: 503 }
         );
       }

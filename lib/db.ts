@@ -23,10 +23,9 @@ export async function connectToDatabase(): Promise<{ isConnected: boolean; error
   const MONGODB_URI = process.env.MONGODB_URI;
 
   if (!MONGODB_URI || MONGODB_URI.includes("<db_password>")) {
-    // Database password placeholder hasn't been replaced yet or URI missing
     return {
       isConnected: false,
-      error: "MongoDB URI has placeholder <db_password>. Please update your database password in .env.local",
+      error: "MONGODB_URI is missing or still contains the <db_password> placeholder.",
     };
   }
 
@@ -56,4 +55,11 @@ export async function connectToDatabase(): Promise<{ isConnected: boolean; error
     console.error("Failed to connect to MongoDB:", e.message);
     return { isConnected: false, error: e.message };
   }
+}
+
+export function getDatabaseUnavailableMessage(error?: string): string {
+  if (error?.includes("<db_password>")) {
+    return "The server's MONGODB_URI still contains <db_password>. Set a valid MongoDB Atlas URI in Vercel and redeploy.";
+  }
+  return "The shared database is unavailable. Check the server's MONGODB_URI and MongoDB Atlas network access.";
 }

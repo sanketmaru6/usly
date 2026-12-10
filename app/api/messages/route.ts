@@ -1,5 +1,5 @@
 import { NextResponse, NextRequest } from "next/server";
-import { connectToDatabase } from "@/lib/db";
+import { connectToDatabase, getDatabaseUnavailableMessage } from "@/lib/db";
 import { Message } from "@/lib/models/Message";
 import { signalingEmitter, signalingStore } from "@/lib/signalingStore";
 import { sendMobilePush } from "@/lib/pushNotifications";
@@ -109,7 +109,7 @@ export async function POST(req: NextRequest) {
     const dbRes = await connectToDatabase();
     if (!dbRes.isConnected) {
       return NextResponse.json(
-        { error: "Shared database is unavailable; message was not sent." },
+        { error: getDatabaseUnavailableMessage(dbRes.error) },
         { status: 503 }
       );
     }
@@ -195,7 +195,7 @@ export async function PUT(req: NextRequest) {
     const dbRes = await connectToDatabase();
     if (!dbRes.isConnected) {
       return NextResponse.json(
-        { error: "Shared database is unavailable; reaction was not saved." },
+        { error: getDatabaseUnavailableMessage(dbRes.error) },
         { status: 503 }
       );
     }
