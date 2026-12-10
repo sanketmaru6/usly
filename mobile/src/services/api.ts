@@ -8,18 +8,25 @@ import {
 
 async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Request failed (${res.status})`);
+    }
+    return data as T;
+  } finally {
+    clearTimeout(timeout);
   }
-  return data as T;
 }
 
 export const uslyApi = {
@@ -101,11 +108,12 @@ export const uslyApi = {
   },
 
   // ── Messages ──
-  async getMessages(myUsername: string, partnerUsername: string) {
+  async getMessages(myUsername: string, partnerUsername: string, since?: string) {
     const me = encodeURIComponent(myUsername);
     const partner = encodeURIComponent(partnerUsername);
+    const sinceParam = since ? `&since=${encodeURIComponent(since)}` : "";
     return apiFetch<{ messages: MessageItem[] }>(
-      `/api/messages?myUsername=${me}&partnerUsername=${partner}`
+      `/api/messages?myUsername=${me}&partnerUsername=${partner}${sinceParam}`
     );
   },
 

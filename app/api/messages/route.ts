@@ -11,6 +11,8 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const myUsername = searchParams.get("myUsername")?.toLowerCase().trim();
   const partnerUsername = searchParams.get("partnerUsername")?.toLowerCase().trim();
+  const sinceRaw = searchParams.get("since");
+  const sinceDate = sinceRaw && !Number.isNaN(Date.parse(sinceRaw)) ? new Date(sinceRaw) : null;
 
   if (!myUsername || !partnerUsername) {
     return NextResponse.json({ messages: [] });
@@ -25,12 +27,17 @@ export async function GET(req: NextRequest) {
       const myRegex = new RegExp(`^${myUsername}$`, "i");
       const partnerRegex = new RegExp(`^${partnerUsername}$`, "i");
 
-      const messages = await Message.find({
+      const query: any = {
         $or: [
           { senderUsername: myRegex, receiverUsername: partnerRegex },
           { senderUsername: partnerRegex, receiverUsername: myRegex },
         ],
-      })
+      };
+      if (sinceDate) {
+        query.createdAt = { $gt: sinceDate };
+      }
+
+      const messages = await Message.find(query)
         .sort({ createdAt: 1 })
         .limit(1000)
         .lean();

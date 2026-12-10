@@ -140,7 +140,12 @@ export default function ChatHubScreen({
           data={conversations}
           keyExtractor={(item) => item.username}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={USLY_COLORS.pink} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={USLY_COLORS.pink}
+              colors={[USLY_COLORS.pink]}
+            />
           }
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={
@@ -175,7 +180,12 @@ export default function ChatHubScreen({
           data={requests}
           keyExtractor={(item) => item.id || item.senderUsername}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={USLY_COLORS.pink} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={USLY_COLORS.pink}
+              colors={[USLY_COLORS.pink]}
+            />
           }
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={

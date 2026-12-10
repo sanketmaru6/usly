@@ -31,6 +31,10 @@ function getMessageCacheKey(username: string, partnerUsername: string) {
   return `usly_mobile_messages_${username.toLowerCase()}_${partnerUsername.toLowerCase()}`;
 }
 
+function getConversationsCacheKey(username: string) {
+  return `usly_mobile_conversations_${username.toLowerCase()}`;
+}
+
 function mergeMessages(current: MessageItem[], incoming: MessageItem[]) {
   const merged = new Map<string, MessageItem>();
   for (const message of current) merged.set(message.id, message);
@@ -152,6 +156,20 @@ export default function App() {
     return () => sub.remove();
   }, []);
 
+  // Restore cached conversations immediately when profile is ready
+  useEffect(() => {
+    if (!profile?.username) return;
+    void AsyncStorage.getItem(getConversationsCacheKey(profile.username))
+      .then((cached) => {
+        if (!cached) return;
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setConversations((prev) => (prev.length === 0 ? parsed : prev));
+        }
+      })
+      .catch(() => {});
+  }, [profile?.username]);
+
   const refreshHubData = useCallback(async () => {
     if (!profile?.username) return;
     const [convRes, reqRes] = await Promise.all([
@@ -166,9 +184,14 @@ export default function App() {
     ]);
     if (convRes) {
       const nextConvs = convRes.conversations || [];
-      setConversations((prev) =>
-        JSON.stringify(prev) === JSON.stringify(nextConvs) ? prev : nextConvs
-      );
+      setConversations((prev) => {
+        if (JSON.stringify(prev) === JSON.stringify(nextConvs)) return prev;
+        void AsyncStorage.setItem(
+          getConversationsCacheKey(profile.username),
+          JSON.stringify(nextConvs)
+        ).catch(() => {});
+        return nextConvs;
+      });
     }
     if (reqRes) {
       const nextReqs = reqRes.incomingPending || [];
@@ -227,12 +250,13 @@ export default function App() {
   );
 
   const loadMessages = useCallback(
-    async (partnerUsername: string) => {
+    async (partnerUsername: string, incremental = false) => {
       if (!profile?.username) return;
       const partnerKey = partnerUsername.toLowerCase();
+      const existingThread = threadsRef.current[partnerKey] || [];
 
       let serverRefreshSucceeded = false;
-      if (!threadsRef.current[partnerKey] || threadsRef.current[partnerKey].length === 0) {
+      if (existingThread.length === 0) {
         const cacheKey = getMessageCacheKey(profile.username, partnerKey);
         void AsyncStorage.getItem(cacheKey)
           .then((cached) => {
@@ -248,10 +272,19 @@ export default function App() {
       }
 
       try {
-        const res = await uslyApi.getMessages(profile.username, partnerUsername);
+        let since: string | undefined;
+        if (incremental && existingThread.length > 0) {
+          const lastConfirmed = [...existingThread]
+            .reverse()
+            .find((m) => !m.id.startsWith("opt_"));
+          since = lastConfirmed?.createdAt;
+        }
+        const res = await uslyApi.getMessages(profile.username, partnerUsername, since);
         serverRefreshSucceeded = true;
         syncedThreadsRef.current.add(partnerKey);
-        updateCurrentThreadMessages(partnerKey, res.messages || []);
+        if (res.messages && res.messages.length > 0) {
+          updateCurrentThreadMessages(partnerKey, res.messages);
+        }
       } catch (error) {
         console.warn("Could not refresh messages:", error);
       }
@@ -528,9 +561,9 @@ export default function App() {
     return () => unsub();
   }, [profile?.username, refreshHubData, updateCurrentThreadMessages]);
 
-  // Keep the open conversation fresh ONLY when SSE stream is disconnected.
+  // Silent incremental live sync for the open conversation (works across Vercel serverless instances)
   useEffect(() => {
-    if (!profile?.username || !activePartner?.username || streamConnected) return;
+    if (!profile?.username || !activePartner?.username) return;
     let cancelled = false;
     let requestInFlight = false;
 
@@ -538,28 +571,28 @@ export default function App() {
       if (cancelled || requestInFlight || appStateRef.current !== "active") return;
       requestInFlight = true;
       try {
-        await loadMessages(activePartner.username);
+        await loadMessages(activePartner.username, true);
       } finally {
         requestInFlight = false;
       }
     };
 
-    const timer = setInterval(syncOpenConversation, 12000);
+    const timer = setInterval(syncOpenConversation, 2500);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.username, activePartner?.username, streamConnected, loadMessages]);
+  }, [profile?.username, activePartner?.username, loadMessages]);
 
-  // Reconcile conversation previews and requests ONLY when SSE is unavailable.
+  // Silent hub reconciliation for new chats, previews, and requests
   useEffect(() => {
-    if (!profile?.username || streamConnected) return;
+    if (!profile?.username) return;
     const timer = setInterval(() => {
       if (appStateRef.current !== "active") return;
       void refreshHubData();
-    }, 20000);
+    }, 5000);
     return () => clearInterval(timer);
-  }, [profile?.username, streamConnected, refreshHubData]);
+  }, [profile?.username, refreshHubData]);
 
   // Search users only when the Search tab is active or a query is entered
   useEffect(() => {
