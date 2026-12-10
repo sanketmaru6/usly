@@ -26,6 +26,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://accounts.google.com" />
+        <link rel="preconnect" href="https://www.gstatic.com" crossOrigin="anonymous" />
+      </head>
       <body className={`${inter.className} min-h-screen h-[100dvh] bg-usly-dark antialiased selection:bg-usly-pink selection:text-white overscroll-none`}>
         <Providers>{children}</Providers>
       </body>

@@ -78,18 +78,6 @@ export default function LoginPage() {
         localStorage.setItem("usly_user_email", cleanEmail);
         localStorage.setItem("usly_avatar", userAvatar);
 
-        // Update profile in database
-        await fetch("/api/user/profile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            username: cleanUsername,
-            name: displayName,
-            email: cleanEmail,
-            avatar: userAvatar,
-          }),
-        }).catch(() => {});
-
         router.push("/chat");
       } else {
         setErrorMessage("Failed to sign in. Please try again.");

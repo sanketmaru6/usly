@@ -1,8 +1,6 @@
 import { NextAuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import CredentialsProvider from "next-auth/providers/credentials";
-import { connectToDatabase } from "./db";
-import { User } from "./models/User";
 
 export const authOptions: NextAuthOptions = {
   providers: [
@@ -32,38 +30,9 @@ export const authOptions: NextAuthOptions = {
           credentials.username?.toLowerCase().trim() ||
           email.split("@")[0].replace(/[^a-zA-Z0-9_]/g, "");
 
-        const dbRes = await connectToDatabase();
-
-        if (dbRes.isConnected) {
-          try {
-            let existingUser = await User.findOne({ email });
-            if (!existingUser) {
-              const coupleCode = Math.random().toString(36).substring(2, 8).toUpperCase();
-              existingUser = await User.create({
-                email,
-                name,
-                username,
-                avatar: credentials.avatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${username}`,
-                coupleCode,
-                status: "online",
-              });
-            }
-            return {
-              id: existingUser._id.toString(),
-              name: existingUser.name,
-              email: existingUser.email,
-              image: existingUser.avatar,
-              username: existingUser.username,
-            };
-          } catch (err) {
-            console.error("Credentials authorize DB error:", err);
-          }
-        }
-
-        // Fallback user object
         return {
           id: `usr_${username}`,
-          name: name,
+          name,
           email: email,
           image: credentials.avatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${username}`,
           username: username,
