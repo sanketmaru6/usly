@@ -224,7 +224,7 @@ export async function POST(req: NextRequest) {
         toUsername: rUname,
         title: "💌 New Usly connection request",
         body: `${senderName || sUname} wants to connect with you.`,
-        channelId: "messages",
+        channelId: "usly_messages_v2",
         data: {
           kind: "new_request",
           senderUsername: sUname,
@@ -269,7 +269,7 @@ export async function POST(req: NextRequest) {
           toUsername: sU,
           title: "💞 Request Accepted!",
           body: `${rU} accepted your Usly connection request. Tap to chat!`,
-          channelId: "messages",
+          channelId: "usly_messages_v2",
           priority: "high",
           data: {
             kind: "request_accepted",

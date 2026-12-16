@@ -7,6 +7,8 @@ import { uslyApi } from "./api";
 import { getPingOptionFromContent } from "../constants/lovePings";
 
 let activeChatPartnerUsername: string | null = null;
+export const MESSAGE_NOTIFICATION_CHANNEL = "usly_messages_v2";
+export const LOVE_PING_NOTIFICATION_CHANNEL = "usly_love_pings_v2";
 
 // Show notifications when app is in foreground unless user is already in that exact chat
 Notifications.setNotificationHandler({
@@ -32,9 +34,14 @@ Notifications.setNotificationHandler({
 class MobileNotificationService {
   private initialized = false;
   private tokenListenerSub: Notifications.EventSubscription | null = null;
+  private currentUsername: string | null = null;
 
   setActiveChatPartner(username: string | null) {
     activeChatPartnerUsername = username ? username.toLowerCase().trim() : null;
+  }
+
+  setCurrentUser(username: string | null) {
+    this.currentUsername = username ? username.toLowerCase().trim() : null;
   }
 
   async clearBadge() {
@@ -42,10 +49,14 @@ class MobileNotificationService {
   }
 
   async initialize(username?: string, requestPermission = true): Promise<string | null> {
+    if (username) {
+      this.setCurrentUser(username);
+    }
+
     if (!this.initialized) {
       if (Platform.OS === "android") {
         // MAX importance ensures heads-up banners & lockscreen notifications even when app is closed
-        await Notifications.setNotificationChannelAsync("messages", {
+        await Notifications.setNotificationChannelAsync(MESSAGE_NOTIFICATION_CHANNEL, {
           name: "Messages & Requests",
           importance: Notifications.AndroidImportance.MAX,
           vibrationPattern: [0, 100, 60, 100],
@@ -56,7 +67,7 @@ class MobileNotificationService {
           sound: "default",
         });
 
-        await Notifications.setNotificationChannelAsync("love_pings", {
+        await Notifications.setNotificationChannelAsync(LOVE_PING_NOTIFICATION_CHANNEL, {
           name: "Love Pings",
           importance: Notifications.AndroidImportance.MAX,
           vibrationPattern: [0, 140, 80, 200, 80, 140],
@@ -105,9 +116,14 @@ class MobileNotificationService {
 
     if (!Device.isDevice) return null;
 
-    if (username && !this.tokenListenerSub) {
+    if (this.currentUsername && !this.tokenListenerSub) {
       this.tokenListenerSub = Notifications.addPushTokenListener(() => {
-        void this.initialize(username, false).catch(() => {});
+        const currentUsername = this.currentUsername;
+        if (currentUsername) {
+          void this.initialize(currentUsername, false).catch((error) => {
+            console.warn("Could not refresh notification token:", error);
+          });
+        }
       });
     }
 
@@ -119,8 +135,8 @@ class MobileNotificationService {
         projectId ? { projectId } : undefined
       );
       const token = tokenRes.data;
-      if (token && username) {
-        await uslyApi.savePushToken(username, token);
+      if (token && this.currentUsername) {
+        await uslyApi.savePushToken(this.currentUsername, token);
       }
       return token;
     } catch (error) {
@@ -181,7 +197,12 @@ class MobileNotificationService {
         categoryIdentifier: "message",
         data: { kind: "message", senderUsername, senderName, messageId },
         ...(Platform.OS === "android"
-          ? { channelId: type === "love_ping" ? "love_pings" : "messages" }
+          ? {
+              channelId:
+                type === "love_ping"
+                  ? LOVE_PING_NOTIFICATION_CHANNEL
+                  : MESSAGE_NOTIFICATION_CHANNEL,
+            }
           : {}),
       },
       trigger: null,

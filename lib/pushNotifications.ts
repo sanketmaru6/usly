@@ -84,7 +84,7 @@ export interface ExpoPushPayload {
   title: string;
   subtitle?: string;
   body: string;
-  channelId: "calls" | "messages" | "love_pings";
+  channelId: "calls" | "usly_messages_v2" | "usly_love_pings_v2";
   priority?: "default" | "normal" | "high";
   ttl?: number;
   categoryId?: string;

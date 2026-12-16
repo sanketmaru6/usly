@@ -188,7 +188,8 @@ export async function POST(req: NextRequest) {
         title: type === "love_ping" ? `💖 ${senderName || sUname}` : `💬 ${senderName || sUname}`,
         subtitle: type === "love_ping" ? "Love Ping" : `@${sUname}`,
         body: pushBody,
-        channelId: type === "love_ping" ? "love_pings" : "messages",
+        channelId:
+          type === "love_ping" ? "usly_love_pings_v2" : "usly_messages_v2",
         categoryId: "message",
         priority: "high",
         data: {

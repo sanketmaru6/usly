@@ -47,7 +47,8 @@
       [
         "expo-notifications",
         {
-          "color": "#FF4B72"
+          "color": "#FF4B72",
+          "defaultChannel": "usly_messages_v2"
         }
       ],
       [

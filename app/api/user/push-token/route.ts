@@ -41,7 +41,7 @@ export async function PUT(req: NextRequest) {
       title: "💖 Usly Test Notification",
       subtitle: "Push check",
       body: "Closed-app notifications are working!",
-      channelId: "messages",
+      channelId: "usly_messages_v2",
       categoryId: "message",
       priority: "high",
       data: { kind: "test" },

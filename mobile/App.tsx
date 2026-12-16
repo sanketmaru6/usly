@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, AppState, StatusBar, View } from "react-native";
+import { Alert, AppState, Linking, StatusBar, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { loadApiBaseUrl, USLY_COLORS } from "./src/constants/config";
@@ -350,7 +350,9 @@ export default function App() {
       if (nextState !== "active") return;
 
       void mobileNotifications.clearBadge();
-      void mobileNotifications.initialize(profile.username, false).catch(() => {});
+      void mobileNotifications.initialize(profile.username, false).catch((error) => {
+        console.warn("Could not refresh notification registration:", error);
+      });
       void refreshHubData();
       const partner = activePartnerRef.current;
       if (partner) void syncThread(partner.username, true);
@@ -367,12 +369,22 @@ export default function App() {
         if (!token) {
           Alert.alert(
             "Notifications are off",
-            "Allow notifications for Usly so you can receive messages when the app is closed."
+            "Enable notifications for Usly in Android settings to receive messages on the lock screen.",
+            [
+              { text: "Later", style: "cancel" },
+              { text: "Open settings", onPress: () => void Linking.openSettings() },
+            ]
           );
         }
       })
       .catch((error) => {
         console.warn("Could not initialize notifications:", error);
+        Alert.alert(
+          "Push setup failed",
+          error instanceof Error
+            ? error.message
+            : "Could not register this device for notifications."
+        );
       });
 
     const handleNotificationResponse = (response: Notifications.NotificationResponse) => {
@@ -584,6 +596,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await AsyncStorage.removeItem(PROFILE_KEY);
+    mobileNotifications.setCurrentUser(null);
     setProfile(null);
     setActivePartner(null);
     threadsRef.current = {};
