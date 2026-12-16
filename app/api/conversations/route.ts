@@ -22,14 +22,36 @@ export async function GET(req: NextRequest) {
   try {
     const dbRes = await connectToDatabase();
     if (dbRes.isConnected) {
-      // Fetch recent messages using exact lowercase (uses indexes, no $regex scan)
-      const dbMessages = await Message.find({
-        $or: [{ senderUsername: username }, { receiverUsername: username }],
-      })
-        .sort({ createdAt: -1 })
-        .limit(300)
-        .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration isRead createdAt")
-        .lean();
+      // Fetch recent messages using exact lowercase (uses indexes, avoids transferring large base64 image/voice blobs)
+      const dbMessages = await Message.aggregate([
+        {
+          $match: {
+            $or: [{ senderUsername: username }, { receiverUsername: username }],
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        { $limit: 300 },
+        {
+          $project: {
+            senderUsername: 1,
+            senderName: 1,
+            senderAvatar: 1,
+            receiverUsername: 1,
+            receiverId: 1,
+            type: 1,
+            audioDuration: 1,
+            isRead: 1,
+            createdAt: 1,
+            content: {
+              $cond: [
+                { $in: ["$type", ["image", "voice"]] },
+                "",
+                { $substrCP: [{ $ifNull: ["$content", ""] }, 0, 240] },
+              ],
+            },
+          },
+        },
+      ]);
 
       const unreadCounts = new Map<string, number>();
       for (const m of dbMessages) {

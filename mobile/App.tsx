@@ -19,7 +19,7 @@ import {
 import LoginScreen from "./src/screens/LoginScreen";
 import ChatHubScreen from "./src/screens/ChatHubScreen";
 import ChatRoomScreen from "./src/screens/ChatRoomScreen";
-import CallScreen from "./src/screens/CallScreen";
+import CallScreen, { CallSignalEvent } from "./src/screens/CallScreen";
 import NotificationToast from "./src/components/NotificationToast";
 import ThemePickerModal from "./src/components/ThemePickerModal";
 import PingPickerModal from "./src/components/PingPickerModal";
@@ -127,6 +127,7 @@ export default function App() {
   const [pingPickerOpen, setPingPickerOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [activeCall, setActiveCall] = useState<CallSessionData | null>(null);
+  const [callSignalEvent, setCallSignalEvent] = useState<CallSignalEvent | null>(null);
   const activeCallRef = useRef<CallSessionData | null>(null);
   activeCallRef.current = activeCall;
 
@@ -494,6 +495,31 @@ export default function App() {
         messagesRef.current = existing;
         setMessages(existing);
         void syncThread(contact.username, existing.length > 0);
+      } else if (data.kind === "incoming_call" && data.callId && !activeCallRef.current) {
+        void uslyApi
+          .getCallState(String(data.callId))
+          .then((res) => {
+            const c = res?.call;
+            if (c && c.status === "ringing" && !activeCallRef.current) {
+              setActiveCall({
+                callId: c.callId,
+                type: c.type === "audio" ? "audio" : "video",
+                status: "ringing",
+                direction: "incoming",
+                partner: {
+                  username: c.callerUsername,
+                  name: c.callerName || c.callerUsername,
+                  avatar:
+                    c.callerAvatar ||
+                    `https://api.dicebear.com/7.x/big-ears/png?seed=${c.callerUsername}`,
+                  status: "online",
+                },
+                offer: c.offer,
+                callerCandidates: c.callerCandidates || [],
+              });
+            }
+          })
+          .catch(() => { });
       } else if (data.kind === "new_request") {
         void refreshHubData();
       }
@@ -612,6 +638,21 @@ export default function App() {
             offer: c.offer,
             callerCandidates: c.callerCandidates || [],
           });
+        } else if (
+          (evt.type === "call_answered" ||
+            evt.type === "call_ice" ||
+            evt.type === "call_ended") &&
+          evt.callId
+        ) {
+          setCallSignalEvent({
+            type: evt.type,
+            callId: evt.callId,
+            answer: evt.answer,
+            receiverCandidates: evt.receiverCandidates,
+            candidates: evt.candidates,
+            status: evt.status,
+            ts: Date.now(),
+          });
         } else if (evt.type === "new_request" || evt.type === "request_accepted") {
           void refreshHubData();
         }
@@ -622,11 +663,12 @@ export default function App() {
     return () => unsub();
   }, [profile?.username, applyReadReceipt, refreshHubData, upsertConversationPreview, upsertThreadMessages]);
 
-  // Lightweight incremental sync for the open chat (guarantees fast receive + live ✓✓ even if SSE stalls)
+  // Adaptive incremental sync for the open chat (fast 2s when SSE is down, gentle 7s when SSE is live)
   useEffect(() => {
     if (!profile?.username || !activePartner?.username) return;
     let cancelled = false;
     let inFlight = false;
+    const delay = streamConnected ? 7000 : 2000;
     const timer = setInterval(async () => {
       if (cancelled || inFlight || appStateRef.current !== "active") return;
       inFlight = true;
@@ -635,12 +677,12 @@ export default function App() {
       } finally {
         inFlight = false;
       }
-    }, 1500);
+    }, delay);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.username, activePartner?.username, syncThread]);
+  }, [profile?.username, activePartner?.username, streamConnected, syncThread]);
 
   // Periodic hub sync when SSE is disconnected (or gentle 20s reconciliation)
   useEffect(() => {
@@ -1061,7 +1103,11 @@ export default function App() {
           <CallScreen
             profile={profile}
             session={activeCall}
-            onClose={() => setActiveCall(null)}
+            signalEvent={callSignalEvent}
+            onClose={() => {
+              setActiveCall(null);
+              setCallSignalEvent(null);
+            }}
           />
         )}
       </Modal>

@@ -501,9 +501,11 @@ export default function ChatRoomScreen({
         keyExtractor={(item) => item.id}
         renderItem={renderMessage}
         contentContainerStyle={styles.listContent}
-        initialNumToRender={20}
-        maxToRenderPerBatch={15}
+        initialNumToRender={16}
+        maxToRenderPerBatch={10}
+        updateCellsBatchingPeriod={30}
         windowSize={7}
+        removeClippedSubviews={Platform.OS === "android"}
         keyboardShouldPersistTaps="handled"
       />
 

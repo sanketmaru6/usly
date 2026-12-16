@@ -77,6 +77,17 @@ class MobileNotificationService {
           lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
           sound: "default",
         });
+
+        await Notifications.setNotificationChannelAsync("calls", {
+          name: "Voice & Video Calls",
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: [0, 400, 250, 400, 250, 400],
+          enableVibrate: true,
+          showBadge: true,
+          lightColor: "#FF4B72",
+          lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+          sound: "default",
+        });
       }
 
       // Quick Reply action from notification shade

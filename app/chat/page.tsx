@@ -18,7 +18,10 @@ import {
   ArrowLeft,
   Clock,
   Palette,
+  Phone,
+  Video,
 } from "lucide-react";
+import CallOverlay, { CallSignalEvent, WebCallSession } from "@/components/Call/CallOverlay";
 import NotificationToast from "@/components/UI/NotificationToast";
 import ProfileEditModal from "@/components/UI/ProfileEditModal";
 import HeartEffect from "@/components/UI/HeartEffect";
@@ -274,6 +277,10 @@ export default function ChatPage() {
   const [triggerHeart, setTriggerHeart] = useState<number>(0);
   const [isShaking, setIsShaking] = useState(false);
   const [dbStatus, setDbStatus] = useState<{ isConnected: boolean; error?: string }>({ isConnected: false });
+  const [activeCall, setActiveCall] = useState<WebCallSession | null>(null);
+  const [callSignalEvent, setCallSignalEvent] = useState<CallSignalEvent | null>(null);
+  const activeCallRef = useRef<WebCallSession | null>(null);
+  activeCallRef.current = activeCall;
 
   // Synchronization refs for stable SSE and async event handlers without connection churn
   const selectedUserRef = useRef(selectedUser);
@@ -284,6 +291,9 @@ export default function ChatPage() {
 
   const contactsRef = useRef(contacts);
   useEffect(() => { contactsRef.current = contacts; }, [contacts]);
+
+  const messagesRef = useRef<MessageItem[]>(messages);
+  messagesRef.current = messages;
 
   // Track if user explicitly closed the chat so auto-select doesn't re-open it on mobile
   const userDismissedChatRef = useRef<boolean>(false);
@@ -756,8 +766,10 @@ export default function ChatPage() {
             const senderUname = (msg.senderUsername || "").toLowerCase();
             const receiverUname = (msg.receiverUsername || "").toLowerCase();
 
-            // Refresh contact list preview
-            refreshConversations();
+            // Only refresh full conversations list if this sender isn't in contacts yet
+            if (!contactsRef.current.some((c) => c.username.toLowerCase() === senderUname)) {
+              refreshConversations();
+            }
 
             const curSelected = selectedUserRef.current;
             if (senderUname !== currentUser.username.toLowerCase()) {
@@ -929,6 +941,50 @@ export default function ChatPage() {
           refreshConversations();
         });
 
+        // Instant WebRTC Call Signaling
+        eventSource.addEventListener("call_incoming", (e) => {
+          try {
+            const payload = JSON.parse(e.data);
+            const c = payload?.call;
+            if (!c?.callId || activeCallRef.current) return;
+            setActiveCall({
+              callId: c.callId,
+              type: c.type === "audio" ? "audio" : "video",
+              direction: "incoming",
+              partner: {
+                username: c.callerUsername,
+                name: c.callerName || c.callerUsername,
+                avatar:
+                  c.callerAvatar ||
+                  `https://api.dicebear.com/7.x/avataaars/svg?seed=${c.callerUsername}`,
+              },
+              offer: c.offer,
+              callerCandidates: c.callerCandidates || [],
+            });
+          } catch {}
+        });
+
+        eventSource.addEventListener("call_answered", (e) => {
+          try {
+            const payload = JSON.parse(e.data);
+            setCallSignalEvent({ ...payload, type: "call_answered", ts: Date.now() });
+          } catch {}
+        });
+
+        eventSource.addEventListener("call_ice", (e) => {
+          try {
+            const payload = JSON.parse(e.data);
+            setCallSignalEvent({ ...payload, type: "call_ice", ts: Date.now() });
+          } catch {}
+        });
+
+        eventSource.addEventListener("call_ended", (e) => {
+          try {
+            const payload = JSON.parse(e.data);
+            setCallSignalEvent({ ...payload, type: "call_ended", ts: Date.now() });
+          } catch {}
+        });
+
       } catch (err) {
         console.warn("EventSource setup warning:", err);
       }
@@ -966,19 +1022,26 @@ export default function ChatPage() {
           }
         }
 
-        // 2. Fetch Messages for active selected chat (DB is source of truth)
+        // 2. Fetch Messages for active selected chat (incremental when already loaded)
         const currentSelected = selectedUserRef.current;
         if (currentSelected) {
           const myUname = currentUser.username.toLowerCase();
           const partnerUname = currentSelected.username.toLowerCase();
+          const lastConfirmed = [...messagesRef.current]
+            .reverse()
+            .find((m) => !m.id.startsWith("opt_") && m.createdAt);
+          const sinceParam = lastConfirmed?.createdAt
+            ? `&since=${encodeURIComponent(lastConfirmed.createdAt)}`
+            : "";
           const msgRes = await fetch(
-            `/api/messages?myUsername=${myUname}&partnerUsername=${partnerUname}`
+            `/api/messages?myUsername=${myUname}&partnerUsername=${partnerUname}${sinceParam}`
           );
           if (msgRes.ok) {
             const msgData = await msgRes.json();
             if (
               msgData.messages &&
               Array.isArray(msgData.messages) &&
+              msgData.messages.length > 0 &&
               selectedUserRef.current?.username.toLowerCase() === partnerUname
             ) {
               const dbMessages: MessageItem[] = msgData.messages;
@@ -1002,8 +1065,10 @@ export default function ChatPage() {
                   }
                 }
 
-                // Reconcile and preserve in-flight optimistic or recent messages
-                const finalMessages = reconcileMessages(prev, dbMessages, myUname);
+                // Reconcile incremental or full messages cleanly
+                const finalMessages = sinceParam
+                  ? reconcileMessages(prev, [...prev, ...dbMessages], myUname)
+                  : reconcileMessages(prev, dbMessages, myUname);
 
                 // If identical, return prev to prevent re-render, scroll jump, and blinking!
                 if (areMessagesEqual(prev, finalMessages)) {
@@ -1022,6 +1087,34 @@ export default function ChatPage() {
 
       } catch (err) {
         console.error("Polling error:", err);
+      }
+      // Fallback incoming call check if SSE missed it
+      if (!activeCallRef.current) {
+        try {
+          const callRes = await fetch(
+            `/api/calls/signal?username=${encodeURIComponent(currentUser.username.toLowerCase())}`
+          );
+          if (callRes.ok) {
+            const callData = await callRes.json();
+            const c = callData?.incomingCall;
+            if (c?.callId && !activeCallRef.current) {
+              setActiveCall({
+                callId: c.callId,
+                type: c.type === "audio" ? "audio" : "video",
+                direction: "incoming",
+                partner: {
+                  username: c.callerUsername,
+                  name: c.callerName || c.callerUsername,
+                  avatar:
+                    c.callerAvatar ||
+                    `https://api.dicebear.com/7.x/avataaars/svg?seed=${c.callerUsername}`,
+                },
+                offer: c.offer,
+                callerCandidates: c.callerCandidates || [],
+              });
+            }
+          }
+        } catch {}
       }
     };
 
@@ -1042,15 +1135,22 @@ export default function ChatPage() {
       if (!currentSelected) return;
       const myUname = currentUser.username.toLowerCase();
       const partnerUname = currentSelected.username.toLowerCase();
+      const lastConfirmed = [...messagesRef.current]
+        .reverse()
+        .find((m) => !m.id.startsWith("opt_") && m.createdAt);
+      const sinceParam = lastConfirmed?.createdAt
+        ? `&since=${encodeURIComponent(lastConfirmed.createdAt)}`
+        : "";
       try {
         const msgRes = await fetch(
-          `/api/messages?myUsername=${myUname}&partnerUsername=${partnerUname}`
+          `/api/messages?myUsername=${myUname}&partnerUsername=${partnerUname}${sinceParam}`
         );
         if (!msgRes.ok) return;
         const msgData = await msgRes.json();
         if (
           msgData.messages &&
           Array.isArray(msgData.messages) &&
+          msgData.messages.length > 0 &&
           selectedUserRef.current?.username.toLowerCase() === partnerUname
         ) {
           const dbMessages: MessageItem[] = msgData.messages;
@@ -1068,7 +1168,9 @@ export default function ChatPage() {
                 setTriggerHeart(Date.now());
               }
             }
-            const finalMessages = reconcileMessages(prev, dbMessages, myUname);
+            const finalMessages = sinceParam
+              ? reconcileMessages(prev, [...prev, ...dbMessages], myUname)
+              : reconcileMessages(prev, dbMessages, myUname);
             if (areMessagesEqual(prev, finalMessages)) return prev;
             localStorage.setItem(
               `usly_msgs_${myUname}_${partnerUname}`,
@@ -1080,14 +1182,23 @@ export default function ChatPage() {
       } catch {}
     };
 
+    const scheduleActiveChatSync = () => {
+      if (!isMounted) return;
+      const delay = sseConnected ? 7000 : 2000;
+      activeChatTimer = setTimeout(async () => {
+        await syncActiveChatFast();
+        scheduleActiveChatSync();
+      }, delay);
+    };
+
     poll().then(scheduleNextPoll);
-    activeChatTimer = setInterval(syncActiveChatFast, 2000);
+    scheduleActiveChatSync();
     return () => {
       isMounted = false;
       if (eventSource) eventSource.close();
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       if (pollTimer) clearTimeout(pollTimer);
-      if (activeChatTimer) clearInterval(activeChatTimer);
+      if (activeChatTimer) clearTimeout(activeChatTimer);
     };
   }, [currentUser?.username]);
 
@@ -1381,6 +1492,22 @@ export default function ChatPage() {
     } catch (err) {
       console.error("Message send error:", err);
     }
+  };
+
+  const handleStartCall = (type: "audio" | "video") => {
+    if (!currentUser || !selectedUser || activeCallRef.current) return;
+    const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setCallSignalEvent(null);
+    setActiveCall({
+      callId,
+      type,
+      direction: "outgoing",
+      partner: {
+        username: selectedUser.username,
+        name: selectedUser.name,
+        avatar: selectedUser.avatar,
+      },
+    });
   };
 
   // Love Ping trigger (Supports multiple distinct romantic pings: Love You, Miss You, Kiss, Hug, Thinking of You, Nudge)
@@ -2091,6 +2218,20 @@ export default function ChatPage() {
 
                 {/* Chat Actions */}
                 <div className="flex items-center space-x-1 sm:space-x-2 flex-shrink-0">
+                  <button
+                    onClick={() => handleStartCall("audio")}
+                    className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 hover:text-white transition active:scale-95"
+                    title="Start Audio Call"
+                  >
+                    <Phone className="w-4 h-4 text-emerald-400" />
+                  </button>
+                  <button
+                    onClick={() => handleStartCall("video")}
+                    className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 hover:text-white transition active:scale-95"
+                    title="Start Video Call"
+                  >
+                    <Video className="w-4 h-4 text-pink-400" />
+                  </button>
                   {/* Instagram Theme Switcher Button */}
                   <button
                     onClick={() => setIsThemeModalOpen(true)}
@@ -2193,6 +2334,19 @@ export default function ChatPage() {
           localStorage.setItem("usly_chat_theme", newTheme);
         }}
       />
+
+      {/* WebRTC Audio & Video Call Overlay */}
+      {currentUser && activeCall && (
+        <CallOverlay
+          currentUser={currentUser}
+          session={activeCall}
+          signalEvent={callSignalEvent}
+          onClose={() => {
+            setActiveCall(null);
+            setCallSignalEvent(null);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -224,7 +224,7 @@ export async function POST(req: NextRequest) {
           })
         : undefined;
 
-    // Fast non-blocking push dispatch (max 400ms race so sending/forwarding is instant)
+    // Non-blocking push dispatch (tiny 25ms race so sending/forwarding is instant)
     await Promise.race([
       Promise.all(
         createdMessages.map((msg) =>
@@ -249,7 +249,7 @@ export async function POST(req: NextRequest) {
           }).catch(() => {})
         )
       ),
-      new Promise((resolve) => setTimeout(resolve, 100)),
+      new Promise((resolve) => setTimeout(resolve, 25)),
     ]);
 
     return NextResponse.json({

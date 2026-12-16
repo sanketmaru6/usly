@@ -46,9 +46,20 @@ const FALLBACK_ICE_SERVERS = [
   },
 ];
 
+export interface CallSignalEvent {
+  type: "call_answered" | "call_ice" | "call_ended";
+  callId?: string;
+  answer?: any;
+  receiverCandidates?: any[];
+  candidates?: any[];
+  status?: string;
+  ts: number;
+}
+
 interface Props {
   profile: UserProfile;
   session: CallSessionData;
+  signalEvent?: CallSignalEvent | null;
   onClose: () => void;
 }
 
@@ -58,13 +69,13 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export default function CallScreen({ profile, session, onClose }: Props) {
+export default function CallScreen({ profile, session, signalEvent, onClose }: Props) {
   const isVideo = session.type === "video";
   const isCaller = session.direction === "outgoing";
 
   const [callStatus, setCallStatus] = useState<
-    "ringing" | "connecting" | "connected" | "ended"
-  >(isCaller ? "ringing" : "ringing");
+    "ringing" | "connecting" | "connected" | "reconnecting" | "ended"
+  >("ringing");
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [muted, setMuted] = useState(false);
@@ -95,7 +106,7 @@ export default function CallScreen({ profile, session, onClose }: Props) {
   }, []);
 
   const finishCall = useCallback(
-    async (action: "end" | "decline" = "end") => {
+    async (action: "end" | "decline" | "missed" = "end") => {
       if (closedRef.current) return;
       const dur = callStartedAtRef.current
         ? Math.max(1, Math.round((Date.now() - callStartedAtRef.current) / 1000))
@@ -106,6 +117,27 @@ export default function CallScreen({ profile, session, onClose }: Props) {
     },
     [cleanup, onClose, session.callId]
   );
+
+  // Incoming call haptic pulse while ringing
+  useEffect(() => {
+    if (isCaller || callStatus !== "ringing") return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    const t = setInterval(() => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }, 1800);
+    return () => clearInterval(t);
+  }, [isCaller, callStatus]);
+
+  // 45s auto-timeout for unanswered outgoing calls
+  useEffect(() => {
+    if (!isCaller || callStatus !== "ringing") return;
+    const t = setTimeout(() => {
+      if (!closedRef.current) {
+        void finishCall("missed");
+      }
+    }, 45_000);
+    return () => clearTimeout(t);
+  }, [isCaller, callStatus, finishCall]);
 
   // Call duration timer
   useEffect(() => {
@@ -211,6 +243,19 @@ export default function CallScreen({ profile, session, onClose }: Props) {
       if (st === "connected" || st === "completed") {
         setCallStatus("connected");
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      } else if (st === "disconnected") {
+        setCallStatus((prev) => (prev === "connected" ? "reconnecting" : prev));
+        setTimeout(() => {
+          if (
+            !closedRef.current &&
+            pcRef.current &&
+            pcRef.current.iceConnectionState === "disconnected"
+          ) {
+            try {
+              (pcRef.current as any).restartIce?.();
+            } catch {}
+          }
+        }, 3000);
       } else if (st === "failed" || st === "closed") {
         void finishCall("end");
       }
@@ -344,6 +389,51 @@ export default function CallScreen({ profile, session, onClose }: Props) {
     }
   };
 
+  // Instant SSE signaling events from App
+  useEffect(() => {
+    if (!signalEvent || signalEvent.callId !== session.callId || closedRef.current) return;
+
+    if (signalEvent.type === "call_ended") {
+      cleanup();
+      onClose();
+      return;
+    }
+
+    const pc = pcRef.current;
+    if (!pc) return;
+
+    if (
+      signalEvent.type === "call_answered" &&
+      isCaller &&
+      signalEvent.answer &&
+      !remoteDescSetRef.current
+    ) {
+      setCallStatus("connecting");
+      void (async () => {
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(signalEvent.answer));
+          remoteDescSetRef.current = true;
+          await flushPendingRemoteCandidates();
+          if (signalEvent.receiverCandidates?.length) {
+            await addRemoteCandidatesSafely(signalEvent.receiverCandidates);
+          }
+        } catch {}
+      })();
+    }
+
+    if (signalEvent.type === "call_ice" && signalEvent.candidates?.length) {
+      void addRemoteCandidatesSafely(signalEvent.candidates);
+    }
+  }, [
+    signalEvent,
+    session.callId,
+    isCaller,
+    cleanup,
+    onClose,
+    flushPendingRemoteCandidates,
+    addRemoteCandidatesSafely,
+  ]);
+
   // Fast signaling poll (700ms) for answer, ICE candidates, and remote hangup
   useEffect(() => {
     if (!isCaller && callStatus === "ringing") {
@@ -461,6 +551,8 @@ export default function CallScreen({ profile, session, onClose }: Props) {
           <Text style={styles.sub}>
             {callStatus === "connected"
               ? formatDuration(durationSec)
+              : callStatus === "reconnecting"
+              ? "Reconnecting..."
               : !isCaller && callStatus === "ringing"
               ? isVideo
                 ? "Incoming Video Call..."

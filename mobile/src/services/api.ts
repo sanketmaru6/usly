@@ -138,6 +138,18 @@ export const uslyApi = {
     },
     onProgress?: (pct: number) => void
   ) {
+    // Fast fetch path for small text/sticker/ping messages (avoids XHR setup overhead)
+    if (!onProgress && payload.type !== "image" && payload.type !== "voice") {
+      return apiFetch<{
+        success: boolean;
+        message: MessageItem;
+        messages?: MessageItem[];
+      }>("/api/messages", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+
     const postWithXhr = () =>
       new Promise<{
         success: boolean;
