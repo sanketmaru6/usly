@@ -164,7 +164,7 @@ export default function ChatRoomScreen({
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ["images"],
       base64: true,
-      quality: 0.45,
+      quality: 0.25,
     });
 
     if (!result.canceled && result.assets[0]?.base64) {

@@ -18,6 +18,7 @@ export async function GET(req: NextRequest) {
       const seenMessageIds = new Set<string>();
       let lastDbCursor = new Date(Date.now() - 2000);
 
+
       const sendEvent = (event: string, data: any) => {
         if (closed) return;
         try {

@@ -25,7 +25,7 @@ import ProfileEditModal from "./src/components/ProfileEditModal";
 
 const PROFILE_KEY = "usly_mobile_profile";
 const THEME_KEY = "usly_mobile_theme";
-const MESSAGE_CACHE_LIMIT = 120;
+const MESSAGE_CACHE_LIMIT = 50;
 const PENDING_MESSAGE_TIMEOUT_MS = 30_000;
 
 function getMessageCacheKey(username: string, partnerUsername: string) {
@@ -151,7 +151,7 @@ export default function App() {
       if (savedProfile) {
         try {
           setProfile(JSON.parse(savedProfile));
-        } catch {}
+        } catch { }
       }
       if (savedTheme === "sunset" || savedTheme === "cyber" || savedTheme === "rose") {
         setThemeId(savedTheme);
@@ -171,7 +171,7 @@ export default function App() {
           setConversations((prev) => (prev.length === 0 ? parsed : prev));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [profile?.username]);
 
   const refreshHubData = useCallback(async () => {
@@ -190,7 +190,7 @@ export default function App() {
         void AsyncStorage.setItem(
           getConversationsCacheKey(profile.username),
           JSON.stringify(nextConvs)
-        ).catch(() => {});
+        ).catch(() => { });
         return nextConvs;
       });
     }
@@ -221,7 +221,7 @@ export default function App() {
         void AsyncStorage.setItem(
           getConversationsCacheKey(profile.username),
           JSON.stringify(next)
-        ).catch(() => {});
+        ).catch(() => { });
         return next;
       });
     },
@@ -240,7 +240,7 @@ export default function App() {
         void AsyncStorage.setItem(
           getMessageCacheKey(profile.username, partnerKey),
           JSON.stringify(merged)
-        ).catch(() => {});
+        ).catch(() => { });
       }
 
       if (activePartnerRef.current?.username.toLowerCase() === partnerKey) {
@@ -270,7 +270,7 @@ export default function App() {
               upsertThreadMessages(partnerKey, parsed);
             }
           }
-        } catch {}
+        } catch { }
       }
 
       try {
@@ -298,7 +298,7 @@ export default function App() {
             upsertConversationPreview(latest, partnerKey, !isOpen && newPartnerMsgs.length > 0);
           }
           if (isOpen && newPartnerMsgs.length > 0) {
-            void uslyApi.markMessagesRead(profile.username, partnerKey).catch(() => {});
+            void uslyApi.markMessagesRead(profile.username, partnerKey).catch(() => { });
             const newest = newPartnerMsgs[newPartnerMsgs.length - 1];
             if (newest.type === "love_ping") setHeartTrigger((t) => t + 1);
             void mobileNotifications.triggerLoveHaptic();
@@ -324,7 +324,7 @@ export default function App() {
     [profile?.username, upsertConversationPreview, upsertThreadMessages]
   );
 
-  // Warm cached threads & initial sync for conversations
+  // Warm cached threads & initial sync for conversations (incremental if already cached)
   useEffect(() => {
     if (!profile?.username || conversations.length === 0) return;
     let cancelled = false;
@@ -333,7 +333,8 @@ export default function App() {
         if (cancelled) break;
         const key = conv.username.toLowerCase();
         if (!syncedThreadsRef.current.has(key)) {
-          await syncThread(conv.username, false);
+          const hasCached = (threadsRef.current[key]?.length || 0) > 0;
+          await syncThread(conv.username, hasCached);
         }
       }
     })();
@@ -417,7 +418,7 @@ export default function App() {
               upsertConversationPreview(res.message, String(data.senderUsername), false);
             }
           })
-          .catch(() => {});
+          .catch(() => { });
         return;
       }
 
@@ -454,7 +455,7 @@ export default function App() {
         if (response) handleNotificationResponse(response);
         await Notifications.clearLastNotificationResponseAsync();
       })
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
       sub.remove();
@@ -501,7 +502,7 @@ export default function App() {
             }
 
             if (isChatOpen && !isBg) {
-              void uslyApi.markMessagesRead(profile.username, partnerUname).catch(() => {});
+              void uslyApi.markMessagesRead(profile.username, partnerUname).catch(() => { });
             } else if (!isBg && !isChatOpen) {
               setToast({
                 id: msg.id,
@@ -606,7 +607,7 @@ export default function App() {
   const handleSaveProfile = async (updated: UserProfile) => {
     setProfile(updated);
     await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(updated));
-    await uslyApi.upsertProfile(updated).catch(() => {});
+    await uslyApi.upsertProfile(updated).catch(() => { });
   };
 
   const handleSelectTheme = async (id: ChatThemeId) => {
@@ -626,7 +627,7 @@ export default function App() {
     );
     void mobileNotifications.clearBadge();
     if (profile?.username) {
-      void uslyApi.markMessagesRead(profile.username, key).catch(() => {});
+      void uslyApi.markMessagesRead(profile.username, key).catch(() => { });
     }
     void syncThread(contact.username, cached.length > 0 && syncedThreadsRef.current.has(key));
   };
