@@ -56,3 +56,15 @@ export interface ToastNotification {
   type: "text" | "voice" | "image" | "love_ping" | "sticker";
   timestamp: number;
 }
+
+export interface CallSessionData {
+  callId: string;
+  type: "audio" | "video";
+  status: "ringing" | "accepted" | "declined" | "ended" | "missed";
+  direction: "outgoing" | "incoming";
+  partner: UserContact;
+  offer?: any;
+  answer?: any;
+  callerCandidates?: any[];
+  receiverCandidates?: any[];
+}

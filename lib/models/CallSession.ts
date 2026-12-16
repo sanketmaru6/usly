@@ -57,10 +57,6 @@ CallSessionSchema.index({ receiverUsername: 1, status: 1 });
 CallSessionSchema.index({ callerUsername: 1, status: 1 });
 CallSessionSchema.index({ updatedAt: -1 });
 
-if (mongoose.models?.CallSession) {
-  delete (mongoose.models as any).CallSession;
-}
-
 export const CallSession: Model<ICallSession> =
   mongoose.models.CallSession ||
   mongoose.model<ICallSession>("CallSession", CallSessionSchema);

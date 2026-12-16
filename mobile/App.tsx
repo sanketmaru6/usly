@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, AppState, Linking, StatusBar, View } from "react-native";
+import { Alert, AppState, Linking, Modal, StatusBar, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { loadApiBaseUrl, USLY_COLORS } from "./src/constants/config";
@@ -8,6 +8,7 @@ import { PingOption } from "./src/constants/lovePings";
 import { subscribeToUserStream, uslyApi } from "./src/services/api";
 import { mobileNotifications } from "./src/services/notifications";
 import {
+  CallSessionData,
   ChatThemeId,
   IncomingRequest,
   MessageItem,
@@ -18,6 +19,7 @@ import {
 import LoginScreen from "./src/screens/LoginScreen";
 import ChatHubScreen from "./src/screens/ChatHubScreen";
 import ChatRoomScreen from "./src/screens/ChatRoomScreen";
+import CallScreen from "./src/screens/CallScreen";
 import NotificationToast from "./src/components/NotificationToast";
 import ThemePickerModal from "./src/components/ThemePickerModal";
 import PingPickerModal from "./src/components/PingPickerModal";
@@ -124,6 +126,9 @@ export default function App() {
   const [themePickerOpen, setThemePickerOpen] = useState(false);
   const [pingPickerOpen, setPingPickerOpen] = useState(false);
   const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [activeCall, setActiveCall] = useState<CallSessionData | null>(null);
+  const activeCallRef = useRef<CallSessionData | null>(null);
+  activeCallRef.current = activeCall;
 
   const appStateRef = useRef<string>(AppState.currentState || "active");
   const activePartnerRef = useRef<UserContact | null>(null);
@@ -589,6 +594,24 @@ export default function App() {
           );
         } else if (evt.type === "messages_read" && evt.by && evt.readUpTo) {
           applyReadReceipt(String(evt.by), String(evt.readUpTo));
+        } else if (evt.type === "call_incoming" && evt.call && !activeCallRef.current) {
+          const c = evt.call;
+          setActiveCall({
+            callId: c.callId,
+            type: c.type === "audio" ? "audio" : "video",
+            status: "ringing",
+            direction: "incoming",
+            partner: {
+              username: c.callerUsername,
+              name: c.callerName || c.callerUsername,
+              avatar:
+                c.callerAvatar ||
+                `https://api.dicebear.com/7.x/big-ears/png?seed=${c.callerUsername}`,
+              status: "online",
+            },
+            offer: c.offer,
+            callerCandidates: c.callerCandidates || [],
+          });
         } else if (evt.type === "new_request" || evt.type === "request_accepted") {
           void refreshHubData();
         }
@@ -843,6 +866,49 @@ export default function App() {
     }
   };
 
+  const handleStartCall = (type: "audio" | "video") => {
+    if (!profile || !activePartner || activeCallRef.current) return;
+    const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setActiveCall({
+      callId,
+      type,
+      status: "ringing",
+      direction: "outgoing",
+      partner: activePartner,
+    });
+  };
+
+  // Fallback incoming call check every 3s when active and not already in a call
+  useEffect(() => {
+    if (!profile?.username) return;
+    const timer = setInterval(async () => {
+      if (appStateRef.current !== "active" || activeCallRef.current) return;
+      try {
+        const res = await uslyApi.getIncomingCall(profile.username);
+        const c = res?.incomingCall;
+        if (c && c.callId && !activeCallRef.current) {
+          setActiveCall({
+            callId: c.callId,
+            type: c.type === "audio" ? "audio" : "video",
+            status: "ringing",
+            direction: "incoming",
+            partner: {
+              username: c.callerUsername,
+              name: c.callerName || c.callerUsername,
+              avatar:
+                c.callerAvatar ||
+                `https://api.dicebear.com/7.x/big-ears/png?seed=${c.callerUsername}`,
+              status: "online",
+            },
+            offer: c.offer,
+            callerCandidates: c.callerCandidates || [],
+          });
+        }
+      } catch {}
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [profile?.username]);
+
   const handleReactMessage = async (messageId: string, emoji: string) => {
     if (!profile) return;
     try {
@@ -880,6 +946,7 @@ export default function App() {
           onBack={() => setActivePartner(null)}
           onOpenThemePicker={() => setThemePickerOpen(true)}
           onOpenPingPicker={() => setPingPickerOpen(true)}
+          onStartCall={handleStartCall}
           onSendMessage={handleSendMessage}
           onReactMessage={handleReactMessage}
           forwardTargets={conversations}
@@ -983,6 +1050,21 @@ export default function App() {
           onClose={() => setProfileEditOpen(false)}
         />
       )}
+
+      <Modal
+        visible={activeCall !== null}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setActiveCall(null)}
+      >
+        {profile && activeCall && (
+          <CallScreen
+            profile={profile}
+            session={activeCall}
+            onClose={() => setActiveCall(null)}
+          />
+        )}
+      </Modal>
     </View>
   );
 }

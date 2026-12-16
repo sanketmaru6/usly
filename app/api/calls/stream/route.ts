@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { signalingEmitter, signalingStore } from "@/lib/signalingStore";
 import { connectToDatabase } from "@/lib/db";
 import { Message } from "@/lib/models/Message";
+import { CallSession } from "@/lib/models/CallSession";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,7 @@ export async function GET(req: NextRequest) {
     start(controller) {
       let closed = false;
       const seenMessageIds = new Set<string>();
+      const seenCallIds = new Set<string>();
       let lastDbCursor = new Date(Date.now() - 2000);
 
 
@@ -53,6 +55,13 @@ export async function GET(req: NextRequest) {
       const onMessage = (msg: any) => emitMessageOnce(msg);
       const onMessageReaction = (reaction: any) => sendEvent("message_reaction", reaction);
       const onMessagesRead = (payload: any) => sendEvent("messages_read", payload);
+      const onCallIncoming = (payload: any) => {
+        if (payload?.call?.callId) seenCallIds.add(payload.call.callId);
+        sendEvent("call_incoming", payload);
+      };
+      const onCallAnswered = (payload: any) => sendEvent("call_answered", payload);
+      const onCallIce = (payload: any) => sendEvent("call_ice", payload);
+      const onCallEnded = (payload: any) => sendEvent("call_ended", payload);
       const onRequest = (reqData: any) => sendEvent("request", reqData);
 
       if (username) {
@@ -60,6 +69,10 @@ export async function GET(req: NextRequest) {
         signalingEmitter.on("message_sent:" + username, onMessage);
         signalingEmitter.on("message_reaction:" + username, onMessageReaction);
         signalingEmitter.on("messages_read:" + username, onMessagesRead);
+        signalingEmitter.on("call_incoming:" + username, onCallIncoming);
+        signalingEmitter.on("call_answered:" + username, onCallAnswered);
+        signalingEmitter.on("call_ice:" + username, onCallIce);
+        signalingEmitter.on("call_ended:" + username, onCallEnded);
         signalingEmitter.on("request:" + username, onRequest);
         signalingEmitter.on("request_update:" + username, onRequest);
       }
@@ -103,6 +116,32 @@ export async function GET(req: NextRequest) {
                 createdAt: createdAtIso,
               });
             }
+
+            // Watch for incoming ringing calls across serverless instances
+            const ringingCall = await CallSession.findOne({
+              receiverUsername: username,
+              status: "ringing",
+              createdAt: { $gte: new Date(Date.now() - 45_000) },
+            })
+              .sort({ createdAt: -1 })
+              .lean();
+            if (ringingCall && !seenCallIds.has(ringingCall.callId)) {
+              seenCallIds.add(ringingCall.callId);
+              sendEvent("call_incoming", {
+                type: "call_incoming",
+                call: {
+                  callId: ringingCall.callId,
+                  type: ringingCall.type,
+                  status: ringingCall.status,
+                  callerUsername: ringingCall.callerUsername,
+                  callerName: ringingCall.callerName,
+                  callerAvatar: ringingCall.callerAvatar,
+                  receiverUsername: ringingCall.receiverUsername,
+                  offer: ringingCall.offer,
+                  callerCandidates: ringingCall.callerCandidates || [],
+                },
+              });
+            }
           } catch {
             // Ignore transient DB poll errors in stream
           } finally {
@@ -124,6 +163,10 @@ export async function GET(req: NextRequest) {
           signalingEmitter.off("message_sent:" + username, onMessage);
           signalingEmitter.off("message_reaction:" + username, onMessageReaction);
           signalingEmitter.off("messages_read:" + username, onMessagesRead);
+          signalingEmitter.off("call_incoming:" + username, onCallIncoming);
+          signalingEmitter.off("call_answered:" + username, onCallAnswered);
+          signalingEmitter.off("call_ice:" + username, onCallIce);
+          signalingEmitter.off("call_ended:" + username, onCallEnded);
           signalingEmitter.off("request:" + username, onRequest);
           signalingEmitter.off("request_update:" + username, onRequest);
         }

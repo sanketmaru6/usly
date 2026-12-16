@@ -209,6 +209,67 @@ export const uslyApi = {
     });
   },
 
+  // ── WebRTC Calls ──
+  async getIceServers(username: string) {
+    return apiFetch<{ iceServers: any[] }>(
+      `/api/calls/ice-servers?username=${encodeURIComponent(username)}`
+    );
+  },
+
+  async initiateCall(payload: {
+    callId: string;
+    callerUsername: string;
+    callerName: string;
+    callerAvatar: string;
+    receiverUsername: string;
+    receiverName: string;
+    receiverAvatar: string;
+    type: "audio" | "video";
+    offer: any;
+    candidates?: any[];
+  }) {
+    return apiFetch<{ success: boolean; call: any }>("/api/calls/signal", {
+      method: "POST",
+      body: JSON.stringify({ action: "initiate", ...payload }),
+    });
+  },
+
+  async answerCall(callId: string, answer: any, candidates?: any[]) {
+    return apiFetch<{ success: boolean; call: any }>("/api/calls/signal", {
+      method: "POST",
+      body: JSON.stringify({ action: "answer", callId, answer, candidates }),
+    });
+  },
+
+  async sendCallIce(callId: string, role: "caller" | "receiver", candidates: any[]) {
+    return apiFetch<{ success: boolean }>("/api/calls/signal", {
+      method: "POST",
+      body: JSON.stringify({ action: "ice", callId, role, candidates }),
+    });
+  },
+
+  async endCall(
+    callId: string,
+    action: "end" | "decline" | "missed" = "end",
+    durationSeconds?: number
+  ) {
+    return apiFetch<{ success: boolean }>("/api/calls/signal", {
+      method: "POST",
+      body: JSON.stringify({ action, callId, durationSeconds }),
+    });
+  },
+
+  async getCallState(callId: string) {
+    return apiFetch<{ call: any }>(
+      `/api/calls/signal?callId=${encodeURIComponent(callId)}`
+    );
+  },
+
+  async getIncomingCall(username: string) {
+    return apiFetch<{ incomingCall: any | null }>(
+      `/api/calls/signal?username=${encodeURIComponent(username)}`
+    );
+  },
 };
 
 export type StreamEvent =
