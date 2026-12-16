@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
       const messages = await Message.find(query)
         .sort({ createdAt: -1 })
         .limit(sinceDate ? 200 : 80)
-        .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration reactions isRead createdAt")
+        .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration reactions isRead isForwarded createdAt")
         .lean();
 
       for (const m of messages) {
@@ -59,6 +59,7 @@ export async function GET(req: NextRequest) {
           audioDuration: m.audioDuration,
           reactions: m.reactions || [],
           isRead: Boolean(m.isRead),
+          isForwarded: Boolean((m as any).isForwarded),
           createdAt: m.createdAt ? new Date(m.createdAt).toISOString() : new Date().toISOString(),
         });
       }
@@ -104,12 +105,27 @@ export async function POST(req: NextRequest) {
       senderName,
       senderAvatar,
       receiverUsername,
+      receiverUsernames,
       type,
       content,
       audioDuration,
+      isForwarded,
     } = body;
 
-    if (!senderUsername || !receiverUsername || !content) {
+    const targets: string[] =
+      Array.isArray(receiverUsernames) && receiverUsernames.length > 0
+        ? Array.from(
+            new Set(
+              receiverUsernames
+                .map((u: string) => String(u).toLowerCase().trim())
+                .filter(Boolean)
+            )
+          )
+        : receiverUsername
+        ? [String(receiverUsername).toLowerCase().trim()]
+        : [];
+
+    if (!senderUsername || targets.length === 0 || !content) {
       return NextResponse.json(
         { error: "Sender, receiver and content are required" },
         { status: 400 }
@@ -117,7 +133,8 @@ export async function POST(req: NextRequest) {
     }
 
     const sUname = senderUsername.toLowerCase().trim();
-    const rUname = receiverUsername.toLowerCase().trim();
+    const avatarVal =
+      senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`;
 
     const dbRes = await connectToDatabase();
     if (!dbRes.isConnected) {
@@ -127,11 +144,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const saved = await Message.create({
+    const docsToCreate = targets.map((rUname) => ({
       senderId: sUname,
       senderUsername: sUname,
       senderName: senderName || sUname,
-      senderAvatar: senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
+      senderAvatar: avatarVal,
       receiverUsername: rUname,
       receiverId: rUname,
       type: type || "text",
@@ -139,24 +156,35 @@ export async function POST(req: NextRequest) {
       audioDuration: audioDuration || 0,
       reactions: [],
       isRead: false,
-    });
+      isForwarded: Boolean(isForwarded),
+    }));
 
-    const newMessage = {
+    const savedDocs = await Message.insertMany(docsToCreate);
+    const createdMessages = savedDocs.map((saved) => ({
       id: saved._id.toString(),
       senderId: `usr_${sUname}`,
       senderUsername: sUname,
       senderName: senderName || sUname,
-      senderAvatar: safeAvatar(senderAvatar) || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
-      receiverUsername: rUname,
-      type: type || "text",
-      content,
-      audioDuration: audioDuration || 0,
+      senderAvatar:
+        safeAvatar(senderAvatar) ||
+        `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
+      receiverUsername: saved.receiverUsername,
+      type: saved.type,
+      content: saved.content,
+      audioDuration: saved.audioDuration || 0,
       reactions: [],
       isRead: false,
-      createdAt: saved.createdAt ? new Date(saved.createdAt).toISOString() : new Date().toISOString(),
-    };
+      isForwarded: Boolean((saved as any).isForwarded),
+      createdAt: saved.createdAt
+        ? new Date(saved.createdAt).toISOString()
+        : new Date().toISOString(),
+    }));
 
-    signalingStore.addMessage(newMessage as any);
+    for (const msg of createdMessages) {
+      signalingStore.addMessage(msg as any);
+    }
+
+    const newMessage = createdMessages[0];
 
     const pushBody =
       type === "voice"
@@ -181,31 +209,39 @@ export async function POST(req: NextRequest) {
           })
         : undefined;
 
-    // Non-blocking fast push dispatch (max 800ms wait so sender gets instant response)
+    // Fast non-blocking push dispatch (max 400ms race so sending/forwarding is instant)
     await Promise.race([
-      sendMobilePush({
-        toUsername: rUname,
-        title: type === "love_ping" ? `💖 ${senderName || sUname}` : `💬 ${senderName || sUname}`,
-        subtitle: type === "love_ping" ? "Love Ping" : `@${sUname}`,
-        body: pushBody,
-        channelId:
-          type === "love_ping" ? "usly_love_pings_v2" : "usly_messages_v2",
-        categoryId: "message",
-        priority: "high",
-        data: {
-          kind: "message",
-          senderUsername: sUname,
-          senderName: senderName || sUname,
-          senderAvatar: newMessage.senderAvatar,
-          messageId: newMessage.id,
-          type: type || "text",
-          ...(messagePreview ? { messagePreview } : {}),
-        },
-      }).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 800)),
+      Promise.all(
+        createdMessages.map((msg) =>
+          sendMobilePush({
+            toUsername: msg.receiverUsername,
+            title: type === "love_ping" ? `💖 ${senderName || sUname}` : `💬 ${senderName || sUname}`,
+            subtitle: type === "love_ping" ? "Love Ping" : `@${sUname}`,
+            body: pushBody,
+            channelId:
+              type === "love_ping" ? "usly_love_pings_v2" : "usly_messages_v2",
+            categoryId: "message",
+            priority: "high",
+            data: {
+              kind: "message",
+              senderUsername: sUname,
+              senderName: senderName || sUname,
+              senderAvatar: msg.senderAvatar,
+              messageId: msg.id,
+              type: type || "text",
+              ...(messagePreview ? { messagePreview } : {}),
+            },
+          }).catch(() => {})
+        )
+      ),
+      new Promise((resolve) => setTimeout(resolve, 400)),
     ]);
 
-    return NextResponse.json({ success: true, message: newMessage });
+    return NextResponse.json({
+      success: true,
+      message: newMessage,
+      messages: createdMessages,
+    });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

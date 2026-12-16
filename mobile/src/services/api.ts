@@ -128,12 +128,18 @@ export const uslyApi = {
     senderUsername: string;
     senderName: string;
     senderAvatar: string;
-    receiverUsername: string;
+    receiverUsername?: string;
+    receiverUsernames?: string[];
     type: MessageItem["type"];
     content: string;
     audioDuration?: number;
+    isForwarded?: boolean;
   }) {
-    return apiFetch<{ success: boolean; message: MessageItem }>("/api/messages", {
+    return apiFetch<{
+      success: boolean;
+      message: MessageItem;
+      messages?: MessageItem[];
+    }>("/api/messages", {
       method: "POST",
       body: JSON.stringify(payload),
     });

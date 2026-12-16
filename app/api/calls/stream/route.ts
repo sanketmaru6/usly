@@ -39,6 +39,7 @@ export async function GET(req: NextRequest) {
         });
       }
 
+      
       const emitMessageOnce = (msg: any) => {
         if (!msg?.id || seenMessageIds.has(msg.id)) return;
         seenMessageIds.add(msg.id);
@@ -76,7 +77,7 @@ export async function GET(req: NextRequest) {
             })
               .sort({ createdAt: 1 })
               .limit(20)
-              .select("senderUsername senderName receiverUsername type content audioDuration reactions isRead createdAt")
+              .select("senderUsername senderName receiverUsername type content audioDuration reactions isRead isForwarded createdAt")
               .lean();
 
             for (const m of fresh) {
@@ -96,6 +97,7 @@ export async function GET(req: NextRequest) {
                 audioDuration: m.audioDuration,
                 reactions: m.reactions || [],
                 isRead: Boolean(m.isRead),
+                isForwarded: Boolean((m as any).isForwarded),
                 createdAt: createdAtIso,
               });
             }

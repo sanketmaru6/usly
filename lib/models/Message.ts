@@ -15,6 +15,7 @@ export interface IMessage extends Document {
     emoji: string;
   }>;
   isRead: boolean;
+  isForwarded?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -41,6 +42,7 @@ const MessageSchema = new Schema<IMessage>(
       },
     ],
     isRead: { type: Boolean, default: false },
+    isForwarded: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

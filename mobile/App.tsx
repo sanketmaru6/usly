@@ -546,9 +546,9 @@ export default function App() {
     return () => unsub();
   }, [profile?.username, refreshHubData, upsertConversationPreview, upsertThreadMessages]);
 
-  // Fallback incremental sync ONLY when SSE stream is disconnected
+  // Lightweight incremental sync for the open chat (guarantees fast receive even if SSE stalls)
   useEffect(() => {
-    if (!profile?.username || !activePartner?.username || streamConnected) return;
+    if (!profile?.username || !activePartner?.username) return;
     let cancelled = false;
     let inFlight = false;
     const timer = setInterval(async () => {
@@ -564,7 +564,7 @@ export default function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [profile?.username, activePartner?.username, streamConnected, syncThread]);
+  }, [profile?.username, activePartner?.username, syncThread]);
 
   // Periodic hub sync when SSE is disconnected (or gentle 20s reconciliation)
   useEffect(() => {
@@ -636,7 +636,8 @@ export default function App() {
     receiver: UserContact,
     type: MessageItem["type"],
     content: string,
-    audioDuration?: number
+    audioDuration?: number,
+    isForwarded = false
   ) => {
     if (!profile) return;
     if (type === "love_ping") {
@@ -657,6 +658,7 @@ export default function App() {
       reactions: [],
       pending: true,
       isRead: false,
+      isForwarded,
       createdAt: new Date().toISOString(),
     };
     upsertThreadMessages(receiver.username, [optimisticMsg]);
@@ -671,6 +673,7 @@ export default function App() {
         type,
         content,
         audioDuration,
+        isForwarded,
       });
       if (!res.message?.id) {
         throw new Error("The server did not confirm delivery. Please try again.");
@@ -696,11 +699,67 @@ export default function App() {
     audioDuration?: number
   ) => {
     if (!activePartner) return;
-    await sendMessageTo(activePartner, type, content, audioDuration);
+    await sendMessageTo(activePartner, type, content, audioDuration, false);
   };
 
-  const handleForwardMessage = async (message: MessageItem, receiver: UserContact) => {
-    await sendMessageTo(receiver, message.type, message.content, message.audioDuration);
+  const handleForwardMessages = async (message: MessageItem, receivers: UserContact[]) => {
+    if (!profile || receivers.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const optIds = new Map<string, string>();
+
+    for (const receiver of receivers) {
+      const key = receiver.username.toLowerCase();
+      const optId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      optIds.set(key, optId);
+      const optimisticMsg: MessageItem = {
+        id: optId,
+        senderUsername: profile.username.toLowerCase(),
+        senderName: profile.name,
+        senderAvatar: profile.avatar,
+        receiverUsername: key,
+        type: message.type,
+        content: message.content,
+        audioDuration: message.audioDuration,
+        reactions: [],
+        pending: true,
+        isRead: false,
+        isForwarded: true,
+        createdAt: nowIso,
+      };
+      upsertThreadMessages(receiver.username, [optimisticMsg]);
+      upsertConversationPreview(optimisticMsg, receiver.username, false);
+    }
+
+    try {
+      const res = await uslyApi.sendMessage({
+        senderUsername: profile.username,
+        senderName: profile.name,
+        senderAvatar: profile.avatar,
+        receiverUsernames: receivers.map((r) => r.username),
+        type: message.type,
+        content: message.content,
+        audioDuration: message.audioDuration,
+        isForwarded: true,
+      });
+      const created = res.messages || (res.message ? [res.message] : []);
+      for (const msg of created) {
+        upsertThreadMessages(msg.receiverUsername, [{ ...msg, pending: false, failed: false }]);
+      }
+    } catch (error) {
+      for (const receiver of receivers) {
+        const key = receiver.username.toLowerCase();
+        const optId = optIds.get(key);
+        const markedFailed = (threadsRef.current[key] || []).map((m) =>
+          m.id === optId ? { ...m, pending: false, failed: true } : m
+        );
+        threadsRef.current[key] = markedFailed;
+        if (activePartnerRef.current?.username.toLowerCase() === key) {
+          messagesRef.current = markedFailed;
+          setMessages(markedFailed);
+        }
+      }
+      throw error;
+    }
   };
 
   const handleReactMessage = async (messageId: string, emoji: string) => {
@@ -743,7 +802,7 @@ export default function App() {
           onSendMessage={handleSendMessage}
           onReactMessage={handleReactMessage}
           forwardTargets={conversations}
-          onForwardMessage={handleForwardMessage}
+          onForwardMessages={handleForwardMessages}
         />
       ) : (
         <ChatHubScreen

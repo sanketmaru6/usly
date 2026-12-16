@@ -56,7 +56,7 @@ interface Props {
   ) => Promise<void>;
   onReactMessage: (messageId: string, emoji: string) => void;
   forwardTargets: UserContact[];
-  onForwardMessage: (message: MessageItem, receiver: UserContact) => Promise<void>;
+  onForwardMessages: (message: MessageItem, receivers: UserContact[]) => Promise<void>;
 }
 
 const STICKERS = ["❤️", "🥰", "😘", "🫂", "💖", "🌹", "✨", "🔥", "🥺", "💋"];
@@ -103,14 +103,15 @@ export default function ChatRoomScreen({
   onSendMessage,
   onReactMessage,
   forwardTargets,
-  onForwardMessage,
+  onForwardMessages,
 }: Props) {
   const theme = CHAT_THEMES[themeId];
   const [text, setText] = useState("");
   const [showStickers, setShowStickers] = useState(false);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
   const [forwardMessage, setForwardMessage] = useState<MessageItem | null>(null);
-  const [forwardingTo, setForwardingTo] = useState<string | null>(null);
+  const [selectedForwardUsernames, setSelectedForwardUsernames] = useState<string[]>([]);
+  const [forwardSearch, setForwardSearch] = useState("");
   const [isRecording, setIsRecording] = useState(false);
   const [recordStartMs, setRecordStartMs] = useState<number>(0);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -261,13 +262,25 @@ export default function ChatRoomScreen({
     }
   };
 
-  const handleForward = async (receiver: UserContact) => {
-    if (!forwardMessage || forwardingTo) return;
+  const toggleForwardTarget = (username: string) => {
+    const key = username.toLowerCase();
+    setSelectedForwardUsernames((prev) =>
+      prev.includes(key) ? prev.filter((u) => u !== key) : [...prev, key]
+    );
+  };
+
+  const handleConfirmForward = async () => {
+    if (!forwardMessage || selectedForwardUsernames.length === 0) return;
     const msgToForward = forwardMessage;
+    const targets = forwardTargets.filter((t) =>
+      selectedForwardUsernames.includes(t.username.toLowerCase())
+    );
     setForwardMessage(null);
-    setForwardingTo(null);
+    setSelectedForwardUsernames([]);
+    setForwardSearch("");
+    if (targets.length === 0) return;
     try {
-      await onForwardMessage(msgToForward, receiver);
+      await onForwardMessages(msgToForward, targets);
     } catch (error) {
       Alert.alert(
         "Forward failed",
@@ -281,6 +294,12 @@ export default function ChatRoomScreen({
 
     return (
       <View style={[styles.msgRow, isMe ? styles.msgRight : styles.msgLeft]}>
+        {item.isForwarded && (
+          <View style={[styles.forwardedRow, isMe ? styles.msgMetaRight : styles.msgMetaLeft]}>
+            <Forward size={11} color="#A1A1AA" />
+            <Text style={styles.forwardedLabel}>Forwarded</Text>
+          </View>
+        )}
         <TouchableOpacity
           activeOpacity={0.9}
           onLongPress={() => {
@@ -531,54 +550,115 @@ export default function ChatRoomScreen({
         visible={forwardMessage !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setForwardMessage(null)}
+        onRequestClose={() => {
+          setForwardMessage(null);
+          setSelectedForwardUsernames([]);
+          setForwardSearch("");
+        }}
       >
         <View style={styles.forwardBackdrop}>
           <View style={styles.forwardSheet}>
             <View style={styles.forwardHeader}>
               <Text style={styles.forwardTitle}>Forward to</Text>
               <TouchableOpacity
-                onPress={() => setForwardMessage(null)}
+                onPress={() => {
+                  setForwardMessage(null);
+                  setSelectedForwardUsernames([]);
+                  setForwardSearch("");
+                }}
                 accessibilityLabel="Close forward list"
               >
                 <Text style={styles.forwardClose}>×</Text>
               </TouchableOpacity>
             </View>
-            {forwardTargets.filter(
-              (target) => target.username.toLowerCase() !== partner.username.toLowerCase()
-            ).length > 0 ? (
-              <FlatList
-                data={forwardTargets.filter(
-                  (target) => target.username.toLowerCase() !== partner.username.toLowerCase()
-                )}
-                keyExtractor={(target) => target.username}
-                keyboardShouldPersistTaps="handled"
-                renderItem={({ item: target }) => (
-                  <TouchableOpacity
-                    style={styles.forwardTarget}
-                    onPress={() => void handleForward(target)}
-                    disabled={forwardingTo !== null}
-                  >
-                    <Image source={{ uri: target.avatar }} style={styles.forwardAvatar} />
-                    <View style={styles.forwardTargetInfo}>
-                      <Text style={styles.forwardTargetName} numberOfLines={1}>
-                        {target.name}
-                      </Text>
-                      <Text style={styles.forwardTargetUsername} numberOfLines={1}>
-                        @{target.username}
-                      </Text>
-                    </View>
-                    {forwardingTo === target.username && (
-                      <Text style={styles.forwardingLabel}>Sending...</Text>
-                    )}
-                  </TouchableOpacity>
-                )}
-              />
-            ) : (
-              <Text style={styles.forwardEmpty}>
-                Start another chat before forwarding this message.
-              </Text>
-            )}
+            <TextInput
+              value={forwardSearch}
+              onChangeText={setForwardSearch}
+              placeholder="Search chats..."
+              placeholderTextColor="#71717A"
+              style={styles.forwardSearchInput}
+              autoCapitalize="none"
+            />
+            {(() => {
+              const q = forwardSearch.trim().toLowerCase();
+              const available = forwardTargets.filter((target) => {
+                if (target.username.toLowerCase() === partner.username.toLowerCase()) return false;
+                if (!q) return true;
+                return (
+                  target.name.toLowerCase().includes(q) ||
+                  target.username.toLowerCase().includes(q)
+                );
+              });
+              if (available.length === 0) {
+                return (
+                  <Text style={styles.forwardEmpty}>
+                    {q ? "No matching chats found." : "Start another chat before forwarding this message."}
+                  </Text>
+                );
+              }
+              return (
+                <>
+                  <FlatList
+                    data={available}
+                    keyExtractor={(target) => target.username}
+                    keyboardShouldPersistTaps="handled"
+                    renderItem={({ item: target }) => {
+                      const selected = selectedForwardUsernames.includes(
+                        target.username.toLowerCase()
+                      );
+                      return (
+                        <TouchableOpacity
+                          style={[
+                            styles.forwardTarget,
+                            selected && styles.forwardTargetSelected,
+                          ]}
+                          onPress={() => toggleForwardTarget(target.username)}
+                        >
+                          <Image source={{ uri: target.avatar }} style={styles.forwardAvatar} />
+                          <View style={styles.forwardTargetInfo}>
+                            <Text style={styles.forwardTargetName} numberOfLines={1}>
+                              {target.name}
+                            </Text>
+                            <Text style={styles.forwardTargetUsername} numberOfLines={1}>
+                              @{target.username}
+                            </Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.forwardCheck,
+                              selected && {
+                                backgroundColor: "#FF4B72",
+                                borderColor: "#FF4B72",
+                              },
+                            ]}
+                          >
+                            {selected && <Text style={styles.forwardCheckMark}>✓</Text>}
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    }}
+                  />
+                  {selectedForwardUsernames.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => void handleConfirmForward()}
+                      activeOpacity={0.88}
+                      style={{ marginTop: 12 }}
+                    >
+                      <LinearGradient
+                        colors={theme.sentGradient}
+                        style={styles.forwardSendBtn}
+                      >
+                        <Send size={16} color="#FFFFFF" />
+                        <Text style={styles.forwardSendText}>
+                          Forward to {selectedForwardUsernames.length}{" "}
+                          {selectedForwardUsernames.length === 1 ? "chat" : "chats"}
+                        </Text>
+                      </LinearGradient>
+                    </TouchableOpacity>
+                  )}
+                </>
+              );
+            })()}
           </View>
         </View>
       </Modal>
@@ -708,6 +788,61 @@ const styles = StyleSheet.create({
   msgTick: {
     fontSize: 11,
     fontWeight: "700",
+  },
+  forwardedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginBottom: 3,
+    paddingHorizontal: 4,
+  },
+  forwardedLabel: {
+    color: "#A1A1AA",
+    fontSize: 11,
+    fontStyle: "italic",
+    fontWeight: "600",
+  },
+  forwardSearchInput: {
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: "rgba(255,255,255,0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.1)",
+    paddingHorizontal: 12,
+    color: "#FFFFFF",
+    fontSize: 14,
+    marginBottom: 10,
+  },
+  forwardTargetSelected: {
+    backgroundColor: "rgba(255, 75, 114, 0.14)",
+    borderRadius: 12,
+  },
+  forwardCheck: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: "#71717A",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  forwardCheckMark: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  forwardSendBtn: {
+    height: 44,
+    borderRadius: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  forwardSendText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "800",
   },
   reactionsRow: {
     flexDirection: "row",

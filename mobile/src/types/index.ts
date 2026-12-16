@@ -40,6 +40,7 @@ export interface MessageItem {
   audioDuration?: number;
   reactions: Array<{ user: string; emoji: string }>;
   isRead?: boolean;
+  isForwarded?: boolean;
   pending?: boolean;
   failed?: boolean;
   createdAt: string;
