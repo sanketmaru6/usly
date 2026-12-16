@@ -124,35 +124,72 @@ export const uslyApi = {
     );
   },
 
-  async sendMessage(payload: {
-    senderUsername: string;
-    senderName: string;
-    senderAvatar: string;
-    receiverUsername?: string;
-    receiverUsernames?: string[];
-    type: MessageItem["type"];
-    content: string;
-    audioDuration?: number;
-    isForwarded?: boolean;
-  }) {
-    const post = () =>
-      apiFetch<{
+  async sendMessage(
+    payload: {
+      senderUsername: string;
+      senderName: string;
+      senderAvatar: string;
+      receiverUsername?: string;
+      receiverUsernames?: string[];
+      type: MessageItem["type"];
+      content: string;
+      audioDuration?: number;
+      isForwarded?: boolean;
+    },
+    onProgress?: (pct: number) => void
+  ) {
+    const postWithXhr = () =>
+      new Promise<{
         success: boolean;
         message: MessageItem;
         messages?: MessageItem[];
-      }>("/api/messages", {
-        method: "POST",
-        body: JSON.stringify(payload),
+      }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `${getApiBaseUrl()}/api/messages`, true);
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.timeout = 30000;
+
+        if (xhr.upload && onProgress) {
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable && evt.total > 0) {
+              const pct = Math.min(99, Math.max(1, Math.round((evt.loaded / evt.total) * 100)));
+              onProgress(pct);
+            }
+          };
+        }
+
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || "{}");
+            if (xhr.status >= 200 && xhr.status < 300) {
+              onProgress?.(100);
+              resolve(data);
+            } else {
+              reject(new Error(data?.error || `Request failed (${xhr.status})`));
+            }
+          } catch {
+            reject(new Error(`Request failed (${xhr.status})`));
+          }
+        };
+
+        xhr.onerror = () => reject(new Error("Network error while sending message."));
+        xhr.ontimeout = () => reject(new Error("Request timed out. Please try again."));
+        xhr.onabort = () => reject(new Error("Request was canceled."));
+
+        try {
+          xhr.send(JSON.stringify(payload));
+        } catch (err) {
+          reject(err);
+        }
       });
 
     try {
-      return await post();
+      return await postWithXhr();
     } catch (err: any) {
       const msg = String(err?.message || "");
-      // Retry once silently on transient OkHttp/network socket cancellation
       if (/cancel|network|timeout|aborted|reset/i.test(msg)) {
-        await new Promise((r) => setTimeout(r, 400));
-        return await post();
+        await new Promise((r) => setTimeout(r, 350));
+        return await postWithXhr();
       }
       throw err;
     }

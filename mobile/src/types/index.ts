@@ -42,6 +42,7 @@ export interface MessageItem {
   isRead?: boolean;
   isForwarded?: boolean;
   pending?: boolean;
+  progress?: number;
   failed?: boolean;
   createdAt: string;
 }

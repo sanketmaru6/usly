@@ -81,6 +81,7 @@ function areMessagesEqual(a: MessageItem[], b: MessageItem[]): boolean {
       mA.type !== mB.type ||
       Boolean(mA.isRead) !== Boolean(mB.isRead) ||
       Boolean(mA.pending) !== Boolean(mB.pending) ||
+      mA.progress !== mB.progress ||
       Boolean(mA.failed) !== Boolean(mB.failed) ||
       (mA.reactions?.length || 0) !== (mB.reactions?.length || 0)
     ) {
@@ -131,6 +132,7 @@ export default function App() {
   const threadsRef = useRef<Record<string, MessageItem[]>>({});
   const syncedThreadsRef = useRef<Set<string>>(new Set());
   const conversationsRef = useRef<UserContact[]>([]);
+  const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   activePartnerRef.current = activePartner;
   messagesRef.current = messages;
@@ -237,10 +239,15 @@ export default function App() {
 
       if (!areMessagesEqual(currentThread, merged)) {
         threadsRef.current[partnerKey] = merged;
-        void AsyncStorage.setItem(
-          getMessageCacheKey(profile.username, partnerKey),
-          JSON.stringify(merged)
-        ).catch(() => { });
+        if (saveTimersRef.current[partnerKey]) {
+          clearTimeout(saveTimersRef.current[partnerKey]);
+        }
+        saveTimersRef.current[partnerKey] = setTimeout(() => {
+          void AsyncStorage.setItem(
+            getMessageCacheKey(profile.username, partnerKey),
+            JSON.stringify(threadsRef.current[partnerKey] || merged)
+          ).catch(() => { });
+        }, 800);
       }
 
       if (activePartnerRef.current?.username.toLowerCase() === partnerKey) {
@@ -282,7 +289,7 @@ export default function App() {
       void AsyncStorage.setItem(
         getMessageCacheKey(profile.username, partnerKey),
         JSON.stringify(updated)
-      ).catch(() => {});
+      ).catch(() => { });
 
       if (activePartnerRef.current?.username.toLowerCase() === partnerKey) {
         messagesRef.current = updated;
@@ -374,6 +381,7 @@ export default function App() {
     (async () => {
       for (const conv of conversations) {
         if (cancelled) break;
+        if (activePartnerRef.current) continue;
         const key = conv.username.toLowerCase();
         if (!syncedThreadsRef.current.has(key)) {
           const hasCached = (threadsRef.current[key]?.length || 0) > 0;
@@ -691,6 +699,7 @@ export default function App() {
     }
 
     const optId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const isMedia = type === "image" || type === "voice";
     const optimisticMsg: MessageItem = {
       id: optId,
       senderUsername: profile.username.toLowerCase(),
@@ -702,6 +711,7 @@ export default function App() {
       audioDuration,
       reactions: [],
       pending: true,
+      progress: isMedia ? 1 : undefined,
       isRead: false,
       isForwarded,
       createdAt: new Date().toISOString(),
@@ -710,20 +720,29 @@ export default function App() {
     upsertConversationPreview(optimisticMsg, receiver.username, false);
 
     try {
-      const res = await uslyApi.sendMessage({
-        senderUsername: profile.username,
-        senderName: profile.name,
-        senderAvatar: profile.avatar,
-        receiverUsername: receiver.username,
-        type,
-        content,
-        audioDuration,
-        isForwarded,
-      });
+      const res = await uslyApi.sendMessage(
+        {
+          senderUsername: profile.username,
+          senderName: profile.name,
+          senderAvatar: profile.avatar,
+          receiverUsername: receiver.username,
+          type,
+          content,
+          audioDuration,
+          isForwarded,
+        },
+        isMedia
+          ? (pct) => {
+            upsertThreadMessages(receiver.username, [{ ...optimisticMsg, progress: pct }]);
+          }
+          : undefined
+      );
       if (!res.message?.id) {
         throw new Error("The server did not confirm delivery. Please try again.");
       }
-      upsertThreadMessages(receiver.username, [{ ...res.message, pending: false, failed: false }]);
+      upsertThreadMessages(receiver.username, [
+        { ...res.message, pending: false, progress: 100, failed: false },
+      ]);
     } catch (error) {
       const key = receiver.username.toLowerCase();
       const markedFailed = (threadsRef.current[key] || []).map((m) =>
@@ -752,6 +771,9 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const optIds = new Map<string, string>();
 
+    const isMedia = message.type === "image" || message.type === "voice";
+    const optMsgs = new Map<string, MessageItem>();
+
     for (const receiver of receivers) {
       const key = receiver.username.toLowerCase();
       const optId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -767,28 +789,42 @@ export default function App() {
         audioDuration: message.audioDuration,
         reactions: [],
         pending: true,
+        progress: isMedia ? 1 : undefined,
         isRead: false,
         isForwarded: true,
         createdAt: nowIso,
       };
+      optMsgs.set(key, optimisticMsg);
       upsertThreadMessages(receiver.username, [optimisticMsg]);
       upsertConversationPreview(optimisticMsg, receiver.username, false);
     }
 
     try {
-      const res = await uslyApi.sendMessage({
-        senderUsername: profile.username,
-        senderName: profile.name,
-        senderAvatar: profile.avatar,
-        receiverUsernames: receivers.map((r) => r.username),
-        type: message.type,
-        content: message.content,
-        audioDuration: message.audioDuration,
-        isForwarded: true,
-      });
+      const res = await uslyApi.sendMessage(
+        {
+          senderUsername: profile.username,
+          senderName: profile.name,
+          senderAvatar: profile.avatar,
+          receiverUsernames: receivers.map((r) => r.username),
+          type: message.type,
+          content: message.content,
+          audioDuration: message.audioDuration,
+          isForwarded: true,
+        },
+        isMedia
+          ? (pct) => {
+            for (const receiver of receivers) {
+              const m = optMsgs.get(receiver.username.toLowerCase());
+              if (m) upsertThreadMessages(receiver.username, [{ ...m, progress: pct }]);
+            }
+          }
+          : undefined
+      );
       const created = res.messages || (res.message ? [res.message] : []);
       for (const msg of created) {
-        upsertThreadMessages(msg.receiverUsername, [{ ...msg, pending: false, failed: false }]);
+        upsertThreadMessages(msg.receiverUsername, [
+          { ...msg, pending: false, progress: 100, failed: false },
+        ]);
       }
     } catch (error) {
       for (const receiver of receivers) {

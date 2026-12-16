@@ -325,7 +325,22 @@ export default function ChatRoomScreen({
           ) : item.type === "sticker" ? (
             <Text style={styles.stickerMsg}>{item.content}</Text>
           ) : item.type === "image" ? (
-            <Image source={{ uri: item.content }} style={styles.imageMsg} />
+            <View style={styles.imageWrap}>
+              <Image source={{ uri: item.content }} style={styles.imageMsg} />
+              {item.pending && typeof item.progress === "number" && item.progress < 100 && (
+                <View style={styles.mediaProgressOverlay}>
+                  <Text style={styles.mediaProgressText}>{item.progress}%</Text>
+                  <View style={styles.mediaProgressTrack}>
+                    <View
+                      style={[
+                        styles.mediaProgressFill,
+                        { width: `${item.progress}%` },
+                      ]}
+                    />
+                  </View>
+                </View>
+              )}
+            </View>
           ) : item.type === "voice" ? (
             <TouchableOpacity onPress={() => playVoice(item)}>
               <LinearGradient
@@ -338,8 +353,9 @@ export default function ChatRoomScreen({
               >
                 <Play size={16} color="#FFFFFF" />
                 <Text style={styles.msgText}>
-                  {playingId === item.id ? "Playing..." : "Voice Note"} (
-                  {item.audioDuration || 2}s)
+                  {item.pending && typeof item.progress === "number" && item.progress < 100
+                    ? `Sending ${item.progress}%`
+                    : `${playingId === item.id ? "Playing..." : "Voice Note"} (${item.audioDuration || 2}s)`}
                 </Text>
               </LinearGradient>
             </TouchableOpacity>
@@ -761,6 +777,37 @@ const styles = StyleSheet.create({
   },
   stickerMsg: {
     fontSize: 48,
+  },
+  imageWrap: {
+    position: "relative",
+    borderRadius: 18,
+    overflow: "hidden",
+  },
+  mediaProgressOverlay: {
+    position: "absolute",
+    inset: 0,
+    backgroundColor: "rgba(9, 4, 16, 0.58)",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 20,
+    gap: 8,
+  },
+  mediaProgressText: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "900",
+  },
+  mediaProgressTrack: {
+    width: "100%",
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: "rgba(255,255,255,0.22)",
+    overflow: "hidden",
+  },
+  mediaProgressFill: {
+    height: "100%",
+    backgroundColor: "#FF4B72",
+    borderRadius: 3,
   },
   imageMsg: {
     width: 210,
