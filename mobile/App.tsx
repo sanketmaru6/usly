@@ -26,6 +26,7 @@ import ProfileEditModal from "./src/components/ProfileEditModal";
 const PROFILE_KEY = "usly_mobile_profile";
 const THEME_KEY = "usly_mobile_theme";
 const MESSAGE_CACHE_LIMIT = 120;
+const PENDING_MESSAGE_TIMEOUT_MS = 30_000;
 
 function getMessageCacheKey(username: string, partnerUsername: string) {
   return `usly_mobile_messages_${username.toLowerCase()}_${partnerUsername.toLowerCase()}`;
@@ -42,14 +43,23 @@ function mergeMessages(current: MessageItem[], incoming: MessageItem[]): Message
   }
   for (const m of incoming) {
     if (!m.id.startsWith("opt_")) {
-      for (const [k, existing] of map.entries()) {
-        if (
-          k.startsWith("opt_") &&
-          existing.content === m.content &&
-          existing.senderUsername.toLowerCase() === m.senderUsername.toLowerCase()
-        ) {
-          map.delete(k);
-        }
+      const messageTime = new Date(m.createdAt).getTime();
+      const matchingOptimistic = Array.from(map.entries())
+        .filter(
+          ([id, existing]) =>
+            id.startsWith("opt_") &&
+            existing.content === m.content &&
+            existing.type === m.type &&
+            existing.senderUsername.toLowerCase() === m.senderUsername.toLowerCase() &&
+            existing.receiverUsername.toLowerCase() === m.receiverUsername.toLowerCase()
+        )
+        .sort(
+          ([, a], [, b]) =>
+            Math.abs(new Date(a.createdAt).getTime() - messageTime) -
+            Math.abs(new Date(b.createdAt).getTime() - messageTime)
+        )[0];
+      if (matchingOptimistic) {
+        map.delete(matchingOptimistic[0]);
       }
     }
     map.set(m.id, m);
@@ -273,15 +283,16 @@ export default function App() {
         }
         const res = await uslyApi.getMessages(profile.username, partnerUsername, since);
         syncedThreadsRef.current.add(partnerKey);
-        if (res.messages && res.messages.length > 0) {
+        const serverMessages = res.messages || [];
+        if (serverMessages.length > 0) {
           const existingIds = new Set(existingThread.map((m) => m.id));
-          const newPartnerMsgs = res.messages.filter(
+          const newPartnerMsgs = serverMessages.filter(
             (m) =>
               !existingIds.has(m.id) &&
               m.senderUsername.toLowerCase() !== profile.username.toLowerCase()
           );
-          upsertThreadMessages(partnerKey, res.messages);
-          const latest = res.messages[res.messages.length - 1];
+          upsertThreadMessages(partnerKey, serverMessages);
+          const latest = serverMessages[serverMessages.length - 1];
           const isOpen = activePartnerRef.current?.username.toLowerCase() === partnerKey;
           if (latest) {
             upsertConversationPreview(latest, partnerKey, !isOpen && newPartnerMsgs.length > 0);
@@ -292,6 +303,19 @@ export default function App() {
             if (newest.type === "love_ping") setHeartTrigger((t) => t + 1);
             void mobileNotifications.triggerLoveHaptic();
           }
+        }
+
+        const staleBefore = Date.now() - PENDING_MESSAGE_TIMEOUT_MS;
+        const stalePending = (threadsRef.current[partnerKey] || [])
+          .filter((message) => message.id.startsWith("opt_") && message.pending)
+          .filter((message) => new Date(message.createdAt).getTime() < staleBefore)
+          .map((message) => ({
+            ...message,
+            pending: false,
+            failed: true,
+          }));
+        if (stalePending.length > 0) {
+          upsertThreadMessages(partnerKey, stalePending);
         }
       } catch (err) {
         console.warn("Thread sync error:", err);
@@ -594,12 +618,13 @@ export default function App() {
     void syncThread(contact.username, cached.length > 0 && syncedThreadsRef.current.has(key));
   };
 
-  const handleSendMessage = async (
+  const sendMessageTo = async (
+    receiver: UserContact,
     type: MessageItem["type"],
     content: string,
     audioDuration?: number
   ) => {
-    if (!profile || !activePartner) return;
+    if (!profile) return;
     if (type === "love_ping") {
       setHeartTrigger((t) => t + 1);
       mobileNotifications.triggerLoveHaptic();
@@ -611,7 +636,7 @@ export default function App() {
       senderUsername: profile.username.toLowerCase(),
       senderName: profile.name,
       senderAvatar: profile.avatar,
-      receiverUsername: activePartner.username.toLowerCase(),
+      receiverUsername: receiver.username.toLowerCase(),
       type,
       content,
       audioDuration,
@@ -620,24 +645,25 @@ export default function App() {
       isRead: false,
       createdAt: new Date().toISOString(),
     };
-    upsertThreadMessages(activePartner.username, [optimisticMsg]);
-    upsertConversationPreview(optimisticMsg, activePartner.username, false);
+    upsertThreadMessages(receiver.username, [optimisticMsg]);
+    upsertConversationPreview(optimisticMsg, receiver.username, false);
 
     try {
       const res = await uslyApi.sendMessage({
         senderUsername: profile.username,
         senderName: profile.name,
         senderAvatar: profile.avatar,
-        receiverUsername: activePartner.username,
+        receiverUsername: receiver.username,
         type,
         content,
         audioDuration,
       });
-      if (res.message) {
-        upsertThreadMessages(activePartner.username, [{ ...res.message, pending: false }]);
+      if (!res.message?.id) {
+        throw new Error("The server did not confirm delivery. Please try again.");
       }
+      upsertThreadMessages(receiver.username, [{ ...res.message, pending: false, failed: false }]);
     } catch (error) {
-      const key = activePartner.username.toLowerCase();
+      const key = receiver.username.toLowerCase();
       const markedFailed = (threadsRef.current[key] || []).map((m) =>
         m.id === optId ? { ...m, pending: false, failed: true } : m
       );
@@ -648,6 +674,19 @@ export default function App() {
       }
       throw error;
     }
+  };
+
+  const handleSendMessage = async (
+    type: MessageItem["type"],
+    content: string,
+    audioDuration?: number
+  ) => {
+    if (!activePartner) return;
+    await sendMessageTo(activePartner, type, content, audioDuration);
+  };
+
+  const handleForwardMessage = async (message: MessageItem, receiver: UserContact) => {
+    await sendMessageTo(receiver, message.type, message.content, message.audioDuration);
   };
 
   const handleReactMessage = async (messageId: string, emoji: string) => {
@@ -689,6 +728,8 @@ export default function App() {
           onOpenPingPicker={() => setPingPickerOpen(true)}
           onSendMessage={handleSendMessage}
           onReactMessage={handleReactMessage}
+          forwardTargets={conversations}
+          onForwardMessage={handleForwardMessage}
         />
       ) : (
         <ChatHubScreen

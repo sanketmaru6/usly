@@ -9,13 +9,13 @@ import {
 async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
   const method = (init?.method || "GET").toUpperCase();
-  const useTimeout = method === "GET";
-  const controller = useTimeout ? new AbortController() : null;
-  const timeout = controller ? setTimeout(() => controller.abort(), 15000) : null;
+  const controller = new AbortController();
+  const timeoutMs = method === "GET" ? 15000 : 30000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       ...init,
-      ...(controller ? { signal: controller.signal } : {}),
+      signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
         ...(init?.headers || {}),
@@ -26,8 +26,13 @@ async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
       throw new Error(data?.error || `Request failed (${res.status})`);
     }
     return data as T;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error("Request timed out. Check your connection and try again.");
+    }
+    throw error;
   } finally {
-    if (timeout) clearTimeout(timeout);
+    clearTimeout(timeout);
   }
 }
 

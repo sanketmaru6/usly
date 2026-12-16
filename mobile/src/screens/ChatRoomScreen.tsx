@@ -4,6 +4,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   StyleSheet,
   Text,
@@ -24,6 +25,7 @@ import * as Haptics from "expo-haptics";
 import {
   ArrowLeft,
   Heart,
+  Forward,
   Image as ImageIcon,
   Mic,
   Palette,
@@ -52,6 +54,8 @@ interface Props {
     audioDuration?: number
   ) => Promise<void>;
   onReactMessage: (messageId: string, emoji: string) => void;
+  forwardTargets: UserContact[];
+  onForwardMessage: (message: MessageItem, receiver: UserContact) => Promise<void>;
 }
 
 const STICKERS = ["❤️", "🥰", "😘", "🫂", "💖", "🌹", "✨", "🔥", "🥺", "💋"];
@@ -97,11 +101,15 @@ export default function ChatRoomScreen({
   onOpenPingPicker,
   onSendMessage,
   onReactMessage,
+  forwardTargets,
+  onForwardMessage,
 }: Props) {
   const theme = CHAT_THEMES[themeId];
   const [text, setText] = useState("");
   const [showStickers, setShowStickers] = useState(false);
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
+  const [forwardMessage, setForwardMessage] = useState<MessageItem | null>(null);
+  const [forwardingTo, setForwardingTo] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordStartMs, setRecordStartMs] = useState<number>(0);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -238,6 +246,23 @@ export default function ChatRoomScreen({
     }
   };
 
+  const handleForward = async (receiver: UserContact) => {
+    if (!forwardMessage || forwardingTo) return;
+    setForwardingTo(receiver.username);
+    try {
+      await onForwardMessage(forwardMessage, receiver);
+      setForwardMessage(null);
+      Alert.alert("Message forwarded", `Sent to ${receiver.name}.`);
+    } catch (error) {
+      Alert.alert(
+        "Forward failed",
+        error instanceof Error ? error.message : "Please try again."
+      );
+    } finally {
+      setForwardingTo(null);
+    }
+  };
+
   const renderMessage = ({ item }: { item: MessageItem }) => {
     const isMe = item.senderUsername?.toLowerCase() === profile.username.toLowerCase();
 
@@ -352,6 +377,17 @@ export default function ChatRoomScreen({
                 <Text style={styles.reactionOption}>{emoji}</Text>
               </TouchableOpacity>
             ))}
+            <TouchableOpacity
+              onPress={() => {
+                setReactingMessageId(null);
+                setForwardMessage(item);
+              }}
+              style={styles.forwardAction}
+              accessibilityLabel="Forward message"
+            >
+              <Forward size={15} color="#FFFFFF" />
+              <Text style={styles.forwardActionText}>Forward</Text>
+            </TouchableOpacity>
           </View>
         )}
       </View>
@@ -471,6 +507,62 @@ export default function ChatRoomScreen({
           </TouchableOpacity>
         )}
       </View>
+
+      <Modal
+        visible={forwardMessage !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setForwardMessage(null)}
+      >
+        <View style={styles.forwardBackdrop}>
+          <View style={styles.forwardSheet}>
+            <View style={styles.forwardHeader}>
+              <Text style={styles.forwardTitle}>Forward to</Text>
+              <TouchableOpacity
+                onPress={() => setForwardMessage(null)}
+                accessibilityLabel="Close forward list"
+              >
+                <Text style={styles.forwardClose}>×</Text>
+              </TouchableOpacity>
+            </View>
+            {forwardTargets.filter(
+              (target) => target.username.toLowerCase() !== partner.username.toLowerCase()
+            ).length > 0 ? (
+              <FlatList
+                data={forwardTargets.filter(
+                  (target) => target.username.toLowerCase() !== partner.username.toLowerCase()
+                )}
+                keyExtractor={(target) => target.username}
+                keyboardShouldPersistTaps="handled"
+                renderItem={({ item: target }) => (
+                  <TouchableOpacity
+                    style={styles.forwardTarget}
+                    onPress={() => void handleForward(target)}
+                    disabled={forwardingTo !== null}
+                  >
+                    <Image source={{ uri: target.avatar }} style={styles.forwardAvatar} />
+                    <View style={styles.forwardTargetInfo}>
+                      <Text style={styles.forwardTargetName} numberOfLines={1}>
+                        {target.name}
+                      </Text>
+                      <Text style={styles.forwardTargetUsername} numberOfLines={1}>
+                        @{target.username}
+                      </Text>
+                    </View>
+                    {forwardingTo === target.username && (
+                      <Text style={styles.forwardingLabel}>Sending...</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+              />
+            ) : (
+              <Text style={styles.forwardEmpty}>
+                Start another chat before forwarding this message.
+              </Text>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       <HeartEffect trigger={heartTrigger} />
     </KeyboardAvoidingView>
@@ -612,6 +704,8 @@ const styles = StyleSheet.create({
   },
   reactionPicker: {
     flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
     gap: 10,
     marginTop: 6,
     backgroundColor: "#1D0F33",
@@ -623,6 +717,85 @@ const styles = StyleSheet.create({
   },
   reactionOption: {
     fontSize: 18,
+  },
+  forwardAction: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 3,
+    paddingVertical: 4,
+  },
+  forwardActionText: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  forwardBackdrop: {
+    flex: 1,
+    justifyContent: "flex-end",
+    backgroundColor: "rgba(0,0,0,0.65)",
+  },
+  forwardSheet: {
+    maxHeight: "70%",
+    backgroundColor: "#140A24",
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 24,
+  },
+  forwardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingBottom: 12,
+  },
+  forwardTitle: {
+    color: "#FFFFFF",
+    fontSize: 17,
+    fontWeight: "800",
+  },
+  forwardClose: {
+    color: "#D4D4D8",
+    fontSize: 28,
+    lineHeight: 30,
+    paddingHorizontal: 6,
+  },
+  forwardTarget: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.08)",
+  },
+  forwardAvatar: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    marginRight: 12,
+  },
+  forwardTargetInfo: {
+    flex: 1,
+  },
+  forwardTargetName: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  forwardTargetUsername: {
+    color: "#A1A1AA",
+    fontSize: 12,
+    marginTop: 2,
+  },
+  forwardingLabel: {
+    color: "#F472B6",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  forwardEmpty: {
+    color: "#A1A1AA",
+    fontSize: 13,
+    paddingVertical: 20,
   },
   stickerTray: {
     flexDirection: "row",
