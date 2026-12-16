@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Image,
+  PermissionsAndroid,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -91,6 +93,8 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
   const iceFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closedRef = useRef(false);
   const callStartedAtRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const cleanup = useCallback(() => {
     closedRef.current = true;
@@ -105,6 +109,8 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
     localStreamRef.current = null;
   }, []);
 
+  useEffect(() => () => cleanup(), [cleanup]);
+
   const finishCall = useCallback(
     async (action: "end" | "decline" | "missed" = "end") => {
       if (closedRef.current) return;
@@ -113,10 +119,12 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
         : 0;
       cleanup();
       void uslyApi.endCall(session.callId, action, dur).catch(() => {});
-      onClose();
+      onCloseRef.current();
     },
-    [cleanup, onClose, session.callId]
+    [cleanup, session.callId]
   );
+  const finishCallRef = useRef(finishCall);
+  finishCallRef.current = finishCall;
 
   // Incoming call haptic pulse while ringing
   useEffect(() => {
@@ -181,6 +189,30 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
   }, []);
 
   const setupPeerConnection = useCallback(async () => {
+    if (Platform.OS === "android") {
+      const perms = isVideo
+        ? [
+            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+            PermissionsAndroid.PERMISSIONS.CAMERA,
+          ]
+        : [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
+      const granted = await PermissionsAndroid.requestMultiple(perms);
+      const micOk =
+        granted[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] ===
+        PermissionsAndroid.RESULTS.GRANTED;
+      const camOk =
+        !isVideo ||
+        granted[PermissionsAndroid.PERMISSIONS.CAMERA] ===
+          PermissionsAndroid.RESULTS.GRANTED;
+      if (!micOk || !camOk) {
+        throw new Error(
+          isVideo
+            ? "Camera and microphone permissions are required for video calls."
+            : "Microphone permission is required for audio calls."
+        );
+      }
+    }
+
     await setAudioModeAsync({
       allowsRecording: true,
       playsInSilentMode: true,
@@ -219,7 +251,7 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
 
     const pc = new RTCPeerConnection({
       iceServers,
-      iceCandidatePoolSize: 10,
+      iceCandidatePoolSize: 4,
       bundlePolicy: "max-bundle",
       rtcpMuxPolicy: "require",
     } as any);
@@ -229,12 +261,14 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
       pc.addTrack(track, stream);
     });
 
+    const remoteTracksStream = new MediaStream([]);
     (pc as any).ontrack = (event: any) => {
       if (event.streams && event.streams[0]) {
-        setRemoteStream(event.streams[0]);
+        // Clone stream reference so React re-renders RTCView when video track arrives after audio
+        setRemoteStream(new MediaStream(event.streams[0].getTracks()));
       } else if (event.track) {
-        const ms = new MediaStream([event.track]);
-        setRemoteStream(ms);
+        remoteTracksStream.addTrack(event.track);
+        setRemoteStream(new MediaStream(remoteTracksStream.getTracks()));
       }
     };
 
@@ -257,7 +291,7 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
           }
         }, 3000);
       } else if (st === "failed" || st === "closed") {
-        void finishCall("end");
+        void finishCallRef.current("end");
       }
     };
 
@@ -297,14 +331,20 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
     return {
       pc,
       collectInitialCandidates: async () => {
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 250));
+        return initialCandidates.splice(0, initialCandidates.length);
+      },
+      markSignalingReady: () => {
         initialSignaled = true;
-        return [...initialCandidates];
+        const remaining = initialCandidates.splice(0, initialCandidates.length);
+        if (remaining.length > 0 && !closedRef.current) {
+          void uslyApi.sendCallIce(session.callId, role, remaining).catch(() => {});
+        }
       },
     };
-  }, [finishCall, isCaller, isVideo, profile.username, session.callId]);
+  }, [isCaller, isVideo, profile.username, session.callId]);
 
-  // Caller flow: create offer + initiate immediately
+  // Caller flow: create offer + initiate immediately (only runs once per callId)
   useEffect(() => {
     if (!isCaller) return;
     let active = true;
@@ -312,8 +352,8 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
     (async () => {
       try {
         const setup = await setupPeerConnection();
-        if (!setup || !active) return;
-        const { pc, collectInitialCandidates } = setup;
+        if (!setup || !active || closedRef.current) return;
+        const { pc, collectInitialCandidates, markSignalingReady } = setup;
 
         const offer = await pc.createOffer({
           offerToReceiveAudio: true,
@@ -334,20 +374,21 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
           offer: { type: offer.type, sdp: offer.sdp },
           candidates: initialCands,
         });
+        markSignalingReady();
       } catch (err: any) {
         if (!closedRef.current) {
           Alert.alert("Call failed", err?.message || "Could not start call.");
           cleanup();
-          onClose();
+          onCloseRef.current();
         }
       }
     })();
 
     return () => {
       active = false;
-      cleanup();
     };
-  }, [cleanup, isCaller, isVideo, onClose, profile.avatar, profile.name, profile.username, session.callId, session.partner, session.type, setupPeerConnection]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCaller, session.callId]);
 
   // Callee answer handler
   const handleAnswerCall = async () => {
@@ -356,7 +397,7 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
     try {
       const setup = await setupPeerConnection();
       if (!setup) return;
-      const { pc, collectInitialCandidates } = setup;
+      const { pc, collectInitialCandidates, markSignalingReady } = setup;
 
       let offer = session.offer;
       if (!offer) {
@@ -383,6 +424,7 @@ export default function CallScreen({ profile, session, signalEvent, onClose }: P
         { type: answer.type, sdp: answer.sdp },
         initialCands
       );
+      markSignalingReady();
     } catch (err: any) {
       Alert.alert("Could not answer", err?.message || "Call connection failed.");
       await finishCall("end");

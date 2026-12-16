@@ -96,6 +96,8 @@ export default function CallOverlay({
   const stopRingtoneRef = useRef<(() => void) | null>(null);
   const closedRef = useRef(false);
   const callStartedAtRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const attachLocalStream = useCallback((stream: MediaStream | null) => {
     if (localVideoRef.current) {
@@ -139,6 +141,8 @@ export default function CallOverlay({
     remoteStreamRef.current = null;
   }, [stopRingtone]);
 
+  useEffect(() => () => cleanup(), [cleanup]);
+
   const finishCall = useCallback(
     async (action: "end" | "decline" | "missed" = "end") => {
       if (closedRef.current) return;
@@ -155,10 +159,12 @@ export default function CallOverlay({
           durationSeconds: dur,
         }),
       }).catch(() => {});
-      onClose();
+      onCloseRef.current();
     },
-    [cleanup, onClose, session.callId]
+    [cleanup, session.callId]
   );
+  const finishCallRef = useRef(finishCall);
+  finishCallRef.current = finishCall;
 
   // Play ringtone for incoming ringing calls
   useEffect(() => {
@@ -292,7 +298,7 @@ export default function CallOverlay({
           }
         }, 3000);
       } else if (st === "failed" || st === "closed") {
-        void finishCall("end");
+        void finishCallRef.current("end");
       }
     };
 
@@ -334,21 +340,35 @@ export default function CallOverlay({
       pc,
       collectInitialCandidates: async () => {
         await new Promise((r) => setTimeout(r, 250));
+        return initialCandidates.splice(0, initialCandidates.length);
+      },
+      markSignalingReady: () => {
         initialSignaled = true;
-        return [...initialCandidates];
+        const remaining = initialCandidates.splice(0, initialCandidates.length);
+        if (remaining.length > 0 && !closedRef.current) {
+          fetch("/api/calls/signal", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "ice",
+              callId: session.callId,
+              role,
+              candidates: remaining,
+            }),
+          }).catch(() => {});
+        }
       },
     };
   }, [
     attachLocalStream,
     attachRemoteStream,
     currentUser.username,
-    finishCall,
     isCaller,
     isVideo,
     session.callId,
   ]);
 
-  // Caller flow: create offer + initiate immediately
+  // Caller flow: create offer + initiate immediately (only runs once per callId)
   useEffect(() => {
     if (!isCaller) return;
     let active = true;
@@ -356,8 +376,8 @@ export default function CallOverlay({
     (async () => {
       try {
         const setup = await setupPeerConnection();
-        if (!setup || !active) return;
-        const { pc, collectInitialCandidates } = setup;
+        if (!setup || !active || closedRef.current) return;
+        const { pc, collectInitialCandidates, markSignalingReady } = setup;
 
         const offer = await pc.createOffer({
           offerToReceiveAudio: true,
@@ -386,12 +406,13 @@ export default function CallOverlay({
         if (!res.ok) {
           throw new Error("Failed to initiate call");
         }
+        markSignalingReady();
       } catch (err: any) {
         if (!closedRef.current) {
           setErrorMsg(err?.message || "Could not start call.");
           setTimeout(() => {
             cleanup();
-            onClose();
+            onCloseRef.current();
           }, 1800);
         }
       }
@@ -399,23 +420,9 @@ export default function CallOverlay({
 
     return () => {
       active = false;
-      cleanup();
     };
-  }, [
-    cleanup,
-    currentUser.avatar,
-    currentUser.name,
-    currentUser.username,
-    isCaller,
-    isVideo,
-    onClose,
-    session.callId,
-    session.partner.avatar,
-    session.partner.name,
-    session.partner.username,
-    session.type,
-    setupPeerConnection,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCaller, session.callId]);
 
   // Callee answer handler
   const handleAnswerCall = async () => {
@@ -425,7 +432,7 @@ export default function CallOverlay({
     try {
       const setup = await setupPeerConnection();
       if (!setup) return;
-      const { pc, collectInitialCandidates } = setup;
+      const { pc, collectInitialCandidates, markSignalingReady } = setup;
 
       let offer = session.offer;
       if (!offer) {
@@ -460,6 +467,7 @@ export default function CallOverlay({
           candidates: initialCands,
         }),
       });
+      markSignalingReady();
     } catch (err: any) {
       setErrorMsg(err?.message || "Could not answer call.");
       setTimeout(() => {
