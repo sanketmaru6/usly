@@ -22,15 +22,23 @@ export async function GET(req: NextRequest) {
   try {
     const dbRes = await connectToDatabase();
     if (dbRes.isConnected) {
-      const uRegex = new RegExp(`^${username}$`, "i");
-
-      // Fetch distinct partners from messages
+      // Fetch recent messages using exact lowercase (uses indexes, no $regex scan)
       const dbMessages = await Message.find({
-        $or: [{ senderUsername: uRegex }, { receiverUsername: uRegex }],
+        $or: [{ senderUsername: username }, { receiverUsername: username }],
       })
         .sort({ createdAt: -1 })
-        .limit(500)
+        .limit(300)
+        .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration isRead createdAt")
         .lean();
+
+      const unreadCounts = new Map<string, number>();
+      for (const m of dbMessages) {
+        const s = ((m as any).senderUsername || "").toLowerCase();
+        const r = ((m as any).receiverUsername || (m as any).receiverId || "").toLowerCase();
+        if (r === username && s !== username && !(m as any).isRead) {
+          unreadCounts.set(s, (unreadCounts.get(s) || 0) + 1);
+        }
+      }
 
       for (const m of dbMessages) {
         const s: string = ((m as any).senderUsername || "").toLowerCase();
@@ -61,7 +69,7 @@ export async function GET(req: NextRequest) {
             lastMessage: preview,
             lastMessageType: (m as any).type || "text",
             lastMessageTime: (m as any).createdAt ? new Date((m as any).createdAt).toISOString() : new Date().toISOString(),
-            unreadCount: 0,
+            unreadCount: unreadCounts.get(partnerUname) || 0,
             status: "online",
           });
         }
@@ -69,7 +77,7 @@ export async function GET(req: NextRequest) {
 
       // Fetch accepted friend requests (contacts without messages yet)
       const dbAccepted = await FriendRequest.find({
-        $or: [{ receiverUsername: uRegex }, { senderUsername: uRegex }],
+        $or: [{ receiverUsername: username }, { senderUsername: username }],
         status: "accepted",
       }).lean();
 

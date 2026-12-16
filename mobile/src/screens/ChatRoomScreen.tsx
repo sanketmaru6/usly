@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -57,6 +57,35 @@ interface Props {
 const STICKERS = ["❤️", "🥰", "😘", "🫂", "💖", "🌹", "✨", "🔥", "🥺", "💋"];
 const QUICK_REACTIONS = ["❤️", "🥰", "😂", "🔥", "😘", "🥺"];
 
+function formatMsgTime(iso?: string): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function readUriAsDataUrl(uri: string): Promise<string> {
+  return fetch(uri)
+    .then((response) => response.blob())
+    .then(
+      (blob) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === "string") {
+              resolve(reader.result);
+            } else {
+              reject(new Error("Could not prepare the voice note."));
+            }
+          };
+          reader.onerror = () => reject(new Error("Could not read the voice note."));
+          reader.readAsDataURL(blob);
+        })
+    );
+}
+
 export default function ChatRoomScreen({
   profile,
   partner,
@@ -75,10 +104,27 @@ export default function ChatRoomScreen({
   const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordStartMs, setRecordStartMs] = useState<number>(0);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const playerRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
   const invertedMessages = React.useMemo(() => [...messages].reverse(), [messages]);
+
+  useEffect(() => {
+    if (!isRecording) return;
+    const timer = setInterval(() => {
+      setRecordingSeconds(Math.floor((Date.now() - recordStartMs) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isRecording, recordStartMs]);
+
+  useEffect(
+    () => () => {
+      playerRef.current?.remove();
+      playerRef.current = null;
+    },
+    []
+  );
 
   const sendMessage = async (
     type: MessageItem["type"],
@@ -126,26 +172,29 @@ export default function ChatRoomScreen({
         const uri = audioRecorder.uri;
         const durationSec = Math.max(1, Math.round((Date.now() - recordStartMs) / 1000));
         setIsRecording(false);
+        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
         if (uri) {
-          const resp = await fetch(uri);
-          const blob = await resp.blob();
-          const reader = new FileReader();
-          reader.onloadend = async () => {
-            if (typeof reader.result === "string") {
-              await sendMessage("voice", reader.result, durationSec);
-            }
-          };
-          reader.readAsDataURL(blob);
+          const audioDataUrl = await readUriAsDataUrl(uri);
+          await sendMessage("voice", audioDataUrl, durationSec);
+        } else {
+          Alert.alert("Voice note unavailable", "The recording could not be saved. Please try again.");
         }
-      } catch {
+      } catch (error) {
         setIsRecording(false);
+        Alert.alert(
+          "Recording failed",
+          error instanceof Error ? error.message : "Please try recording again."
+        );
       }
       return;
     }
 
     try {
       const perm = await requestRecordingPermissionsAsync();
-      if (!perm.granted) return;
+      if (!perm.granted) {
+        Alert.alert("Microphone access needed", "Allow microphone access to record a voice note.");
+        return;
+      }
       await setAudioModeAsync({
         allowsRecording: true,
         playsInSilentMode: true,
@@ -153,9 +202,15 @@ export default function ChatRoomScreen({
       await audioRecorder.prepareToRecordAsync();
       audioRecorder.record();
       setRecordStartMs(Date.now());
+      setRecordingSeconds(0);
       setIsRecording(true);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    } catch {}
+    } catch (error) {
+      Alert.alert(
+        "Could not start recording",
+        error instanceof Error ? error.message : "Please try again."
+      );
+    }
   };
 
   const playVoice = async (msg: MessageItem) => {
@@ -179,6 +234,7 @@ export default function ChatRoomScreen({
       player.play();
     } catch {
       setPlayingId(null);
+      Alert.alert("Playback failed", "This voice note could not be played.");
     }
   };
 
@@ -254,6 +310,24 @@ export default function ChatRoomScreen({
             </View>
           )}
         </TouchableOpacity>
+
+        <View style={[styles.msgMetaRow, isMe ? styles.msgMetaRight : styles.msgMetaLeft]}>
+          <Text style={styles.msgTime}>{formatMsgTime(item.createdAt)}</Text>
+          {isMe && (
+            <Text
+              style={[
+                styles.msgTick,
+                item.failed
+                  ? { color: "#EF4444" }
+                  : item.isRead
+                  ? { color: "#38BDF8" }
+                  : { color: "#A1A1AA" },
+              ]}
+            >
+              {item.failed ? "!" : item.pending ? "🕒" : item.isRead ? "✓✓" : "✓"}
+            </Text>
+          )}
+        </View>
 
         {item.reactions && item.reactions.length > 0 && (
           <View style={styles.reactionsRow}>
@@ -376,19 +450,24 @@ export default function ChatRoomScreen({
             </LinearGradient>
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity onPress={toggleRecording}>
+          <TouchableOpacity
+            onPress={toggleRecording}
+            style={isRecording ? styles.recordingButton : undefined}
+            accessibilityLabel={isRecording ? "Stop and send voice note" : "Record voice note"}
+          >
             <View
               style={[
                 styles.sendBtn,
                 { backgroundColor: isRecording ? "#EF4444" : theme.accentColor },
               ]}
             >
-              {isRecording ? (
-                <Square size={16} color="#FFFFFF" />
-              ) : (
-                <Mic size={18} color="#FFFFFF" />
-              )}
+              {isRecording ? <Square size={16} color="#FFFFFF" /> : <Mic size={18} color="#FFFFFF" />}
             </View>
+            {isRecording && (
+              <Text style={styles.recordingLabel}>
+                Recording {recordingSeconds}s · Tap to send
+              </Text>
+            )}
           </TouchableOpacity>
         )}
       </View>
@@ -497,6 +576,28 @@ const styles = StyleSheet.create({
     height: 210,
     borderRadius: 18,
   },
+  msgMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 3,
+    paddingHorizontal: 4,
+  },
+  msgMetaRight: {
+    justifyContent: "flex-end",
+  },
+  msgMetaLeft: {
+    justifyContent: "flex-start",
+  },
+  msgTime: {
+    color: "#71717A",
+    fontSize: 10,
+    fontWeight: "600",
+  },
+  msgTick: {
+    fontSize: 11,
+    fontWeight: "700",
+  },
   reactionsRow: {
     flexDirection: "row",
     gap: 4,
@@ -571,5 +672,15 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     alignItems: "center",
     justifyContent: "center",
+  },
+  recordingButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  recordingLabel: {
+    color: "#FCA5A5",
+    fontSize: 11,
+    fontWeight: "700",
   },
 });

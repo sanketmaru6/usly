@@ -39,6 +39,9 @@ export interface MessageItem {
   content: string;
   audioDuration?: number;
   reactions: Array<{ user: string; emoji: string }>;
+  isRead?: boolean;
+  pending?: boolean;
+  failed?: boolean;
   createdAt: string;
 }
 

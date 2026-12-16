@@ -45,12 +45,10 @@ const MessageSchema = new Schema<IMessage>(
   { timestamps: true }
 );
 
-MessageSchema.index({ senderUsername: 1, receiverUsername: 1, createdAt: 1 });
-MessageSchema.index({ receiverUsername: 1, senderUsername: 1, createdAt: 1 });
-
-if (mongoose.models?.Message) {
-  delete (mongoose.models as any).Message;
-}
+MessageSchema.index({ senderUsername: 1, receiverUsername: 1, createdAt: -1 });
+MessageSchema.index({ receiverUsername: 1, senderUsername: 1, createdAt: -1 });
+MessageSchema.index({ receiverUsername: 1, createdAt: -1 });
+MessageSchema.index({ receiverUsername: 1, isRead: 1, senderUsername: 1 });
 
 export const Message: Model<IMessage> =
   mongoose.models.Message || mongoose.model<IMessage>("Message", MessageSchema);

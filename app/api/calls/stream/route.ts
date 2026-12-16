@@ -1,5 +1,7 @@
 import { NextRequest } from "next/server";
 import { signalingEmitter, signalingStore } from "@/lib/signalingStore";
+import { connectToDatabase } from "@/lib/db";
+import { Message } from "@/lib/models/Message";
 
 export const dynamic = "force-dynamic";
 
@@ -9,19 +11,23 @@ export async function GET(req: NextRequest) {
 
   const encoder = new TextEncoder();
 
+
   const stream = new ReadableStream({
     start(controller) {
-      // Helper to send SSE packet
+      let closed = false;
+      const seenMessageIds = new Set<string>();
+      let lastDbCursor = new Date(Date.now() - 2000);
+
       const sendEvent = (event: string, data: any) => {
+        if (closed) return;
         try {
           const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
           controller.enqueue(encoder.encode(payload));
-        } catch (e) {
-          // Stream might be closed
+        } catch {
+          closed = true;
         }
       };
 
-      // Send initial heartbeat & current state
       sendEvent("ping", { time: Date.now() });
 
       if (username) {
@@ -30,21 +36,21 @@ export async function GET(req: NextRequest) {
           name: username.charAt(0).toUpperCase() + username.slice(1),
           status: "online",
         });
-
       }
 
-      // Event listeners
-      const onMessage = (msg: any) => {
+      const emitMessageOnce = (msg: any) => {
+        if (!msg?.id || seenMessageIds.has(msg.id)) return;
+        seenMessageIds.add(msg.id);
+        if (seenMessageIds.size > 500) {
+          const first = seenMessageIds.values().next().value;
+          if (first) seenMessageIds.delete(first);
+        }
         sendEvent("message", msg);
       };
 
-      const onMessageReaction = (reaction: any) => {
-        sendEvent("message_reaction", reaction);
-      };
-
-      const onRequest = (reqData: any) => {
-        sendEvent("request", reqData);
-      };
+      const onMessage = (msg: any) => emitMessageOnce(msg);
+      const onMessageReaction = (reaction: any) => sendEvent("message_reaction", reaction);
+      const onRequest = (reqData: any) => sendEvent("request", reqData);
 
       if (username) {
         signalingEmitter.on("message:" + username, onMessage);
@@ -54,14 +60,60 @@ export async function GET(req: NextRequest) {
         signalingEmitter.on("request_update:" + username, onRequest);
       }
 
-      // Keepalive heartbeat
+      // Cross-instance MongoDB cursor watcher (makes SSE live even across Vercel serverless instances)
+      let dbPollInFlight = false;
+      const dbPoller = username
+        ? setInterval(async () => {
+          if (closed || dbPollInFlight) return;
+          dbPollInFlight = true;
+          try {
+            const dbRes = await connectToDatabase();
+            if (!dbRes.isConnected) return;
+            const fresh = await Message.find({
+              receiverUsername: username,
+              createdAt: { $gt: lastDbCursor },
+            })
+              .sort({ createdAt: 1 })
+              .limit(20)
+              .select("senderUsername senderName receiverUsername type content audioDuration reactions isRead createdAt")
+              .lean();
+
+            for (const m of fresh) {
+              const createdAtIso = m.createdAt
+                ? new Date(m.createdAt).toISOString()
+                : new Date().toISOString();
+              if (m.createdAt && new Date(m.createdAt) > lastDbCursor) {
+                lastDbCursor = new Date(m.createdAt);
+              }
+              emitMessageOnce({
+                id: m._id.toString(),
+                senderUsername: (m.senderUsername || "").toLowerCase(),
+                senderName: m.senderName || m.senderUsername,
+                receiverUsername: (m.receiverUsername || "").toLowerCase(),
+                type: m.type,
+                content: m.content,
+                audioDuration: m.audioDuration,
+                reactions: m.reactions || [],
+                isRead: Boolean(m.isRead),
+                createdAt: createdAtIso,
+              });
+            }
+          } catch {
+            // Ignore transient DB poll errors in stream
+          } finally {
+            dbPollInFlight = false;
+          }
+        }, 900)
+        : null;
+
       const heartbeat = setInterval(() => {
         sendEvent("ping", { time: Date.now() });
       }, 15000);
 
-      // Cleanup on connection abort
       req.signal.addEventListener("abort", () => {
+        closed = true;
         clearInterval(heartbeat);
+        if (dbPoller) clearInterval(dbPoller);
         if (username) {
           signalingEmitter.off("message:" + username, onMessage);
           signalingEmitter.off("message_sent:" + username, onMessage);
@@ -71,7 +123,7 @@ export async function GET(req: NextRequest) {
         }
         try {
           controller.close();
-        } catch {}
+        } catch { }
       });
     },
   });

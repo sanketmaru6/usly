@@ -141,6 +141,13 @@ export const uslyApi = {
     });
   },
 
+  async markMessagesRead(myUsername: string, partnerUsername: string) {
+    return apiFetch<{ success: boolean; updated: number }>("/api/messages", {
+      method: "PATCH",
+      body: JSON.stringify({ myUsername, partnerUsername }),
+    });
+  },
+
 };
 
 export type StreamEvent =

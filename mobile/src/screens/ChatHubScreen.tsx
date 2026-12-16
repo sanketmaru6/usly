@@ -49,6 +49,23 @@ interface Props {
   onTestNotifications?: () => Promise<void>;
 }
 
+function formatChatListTime(timeStr?: string): string {
+  if (!timeStr) return "";
+  try {
+    const d = new Date(timeStr);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) {
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    const yesterday = new Date();
+    yesterday.setDate(now.getDate() - 1);
+    if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  } catch {
+    return "";
+  }
+}
+
 function getRemainingTime48h(createdAt?: string) {
   if (!createdAt) return { text: "48h left", percent: 100 };
   const created = new Date(createdAt).getTime();
@@ -157,21 +174,57 @@ export default function ChatHubScreen({
               </Text>
             </View>
           }
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              onPress={() => onOpenChat(item)}
-              style={styles.contactCard}
-              activeOpacity={0.85}
-            >
-              <Image source={{ uri: item.avatar }} style={styles.contactAvatar} />
-              <View style={styles.contactInfo}>
-                <Text style={styles.contactName}>{item.name}</Text>
-                <Text style={styles.contactLast} numberOfLines={1}>
-                  {item.lastMessage || `@${item.username} • Tap to chat`}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          )}
+          renderItem={({ item }) => {
+            const unread = item.unreadCount || 0;
+            const timeLabel = formatChatListTime(item.lastMessageTime);
+            return (
+              <TouchableOpacity
+                onPress={() => onOpenChat(item)}
+                style={styles.contactCard}
+                activeOpacity={0.85}
+              >
+                <Image source={{ uri: item.avatar }} style={styles.contactAvatar} />
+                <View style={styles.contactInfo}>
+                  <View style={styles.contactTopRow}>
+                    <Text style={styles.contactName} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    {!!timeLabel && (
+                      <Text
+                        style={[
+                          styles.contactTime,
+                          unread > 0 && { color: USLY_COLORS.pink },
+                        ]}
+                      >
+                        {timeLabel}
+                      </Text>
+                    )}
+                  </View>
+                  <View style={styles.contactBottomRow}>
+                    <Text
+                      style={[
+                        styles.contactLast,
+                        unread > 0 && { color: "#FFFFFF", fontWeight: "700" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.lastMessage || `@${item.username} • Tap to chat`}
+                    </Text>
+                    {unread > 0 && (
+                      <LinearGradient
+                        colors={USLY_COLORS.loveGradient}
+                        style={styles.unreadBadge}
+                      >
+                        <Text style={styles.unreadBadgeText}>
+                          {unread > 99 ? "99+" : unread}
+                        </Text>
+                      </LinearGradient>
+                    )}
+                  </View>
+                </View>
+              </TouchableOpacity>
+            );
+          }}
         />
       )}
 
@@ -551,6 +604,37 @@ const styles = StyleSheet.create({
   },
   contactInfo: {
     flex: 1,
+  },
+  contactTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  contactBottomRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginTop: 2,
+  },
+  contactTime: {
+    color: "#71717A",
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  unreadBadge: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  unreadBadgeText: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "800",
   },
   contactName: {
     color: "#FFFFFF",

@@ -7,6 +7,12 @@ import { getPingOptionFromContent } from "@/lib/lovePings";
 
 export const dynamic = "force-dynamic";
 
+function safeAvatar(avatar?: string): string | undefined {
+  if (!avatar) return undefined;
+  if (avatar.startsWith("data:") && avatar.length > 500) return undefined;
+  return avatar;
+}
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const myUsername = searchParams.get("myUsername")?.toLowerCase().trim();
@@ -18,19 +24,16 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ messages: [] });
   }
 
-  // ── PRIMARY SOURCE: MongoDB (works on ALL devices, all sessions) ──
   const allMessagesMap = new Map<string, any>();
 
+  // ── PRIMARY SOURCE: Indexed MongoDB Query (exact lowercase, no $regex scan) ──
   try {
     const dbRes = await connectToDatabase();
     if (dbRes.isConnected) {
-      const myRegex = new RegExp(`^${myUsername}$`, "i");
-      const partnerRegex = new RegExp(`^${partnerUsername}$`, "i");
-
       const query: any = {
         $or: [
-          { senderUsername: myRegex, receiverUsername: partnerRegex },
-          { senderUsername: partnerRegex, receiverUsername: myRegex },
+          { senderUsername: myUsername, receiverUsername: partnerUsername },
+          { senderUsername: partnerUsername, receiverUsername: myUsername },
         ],
       };
       if (sinceDate) {
@@ -39,32 +42,32 @@ export async function GET(req: NextRequest) {
 
       const messages = await Message.find(query)
         .sort({ createdAt: -1 })
-        .limit(sinceDate ? 200 : 150)
+        .limit(sinceDate ? 200 : 80)
+        .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration reactions isRead createdAt")
         .lean();
 
-      if (messages && messages.length > 0) {
-        for (const m of messages) {
-          const item = {
-            id: m._id.toString(),
-            senderUsername: (m.senderUsername || "").toLowerCase(),
-            senderName: m.senderName || m.senderUsername,
-            senderAvatar: m.senderAvatar,
-            receiverUsername: (m.receiverUsername || (m as any).receiverId || "").toLowerCase(),
-            type: m.type,
-            content: m.content,
-            audioDuration: m.audioDuration,
-            reactions: m.reactions || [],
-            createdAt: m.createdAt ? new Date(m.createdAt).toISOString() : new Date().toISOString(),
-          };
-          allMessagesMap.set(item.id, item);
-        }
+      for (const m of messages) {
+        const id = m._id.toString();
+        allMessagesMap.set(id, {
+          id,
+          senderUsername: (m.senderUsername || "").toLowerCase(),
+          senderName: m.senderName || m.senderUsername,
+          senderAvatar: safeAvatar(m.senderAvatar),
+          receiverUsername: (m.receiverUsername || (m as any).receiverId || "").toLowerCase(),
+          type: m.type,
+          content: m.content,
+          audioDuration: m.audioDuration,
+          reactions: m.reactions || [],
+          isRead: Boolean(m.isRead),
+          createdAt: m.createdAt ? new Date(m.createdAt).toISOString() : new Date().toISOString(),
+        });
       }
     }
   } catch (err: any) {
     console.error("Messages GET DB error:", err.message);
   }
 
-  // ── SECONDARY: In-memory live messages (reconciles instant in-flight / recent messages) ──
+  // ── SECONDARY: In-memory live messages ──
   const memMessages = signalingStore.getMessagesBetween(myUsername, partnerUsername) || [];
   for (const m of memMessages) {
     if (m && m.id && !allMessagesMap.has(m.id)) {
@@ -74,12 +77,13 @@ export async function GET(req: NextRequest) {
         id: m.id,
         senderUsername: (m.senderUsername || "").toLowerCase(),
         senderName: m.senderName || m.senderUsername,
-        senderAvatar: (m as any).senderAvatar,
+        senderAvatar: safeAvatar((m as any).senderAvatar),
         receiverUsername: (m.receiverUsername || "").toLowerCase(),
         type: m.type,
         content: m.content,
         audioDuration: m.audioDuration,
         reactions: m.reactions || [],
+        isRead: Boolean((m as any).isRead),
         createdAt: m.createdAt || new Date().toISOString(),
       });
     }
@@ -115,7 +119,6 @@ export async function POST(req: NextRequest) {
     const sUname = senderUsername.toLowerCase().trim();
     const rUname = receiverUsername.toLowerCase().trim();
 
-    // Messages must be durable to reach users on other app/server instances.
     const dbRes = await connectToDatabase();
     if (!dbRes.isConnected) {
       return NextResponse.json(
@@ -135,6 +138,7 @@ export async function POST(req: NextRequest) {
       content,
       audioDuration: audioDuration || 0,
       reactions: [],
+      isRead: false,
     });
 
     const newMessage = {
@@ -142,19 +146,18 @@ export async function POST(req: NextRequest) {
       senderId: `usr_${sUname}`,
       senderUsername: sUname,
       senderName: senderName || sUname,
-      senderAvatar: senderAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
+      senderAvatar: safeAvatar(senderAvatar) || `https://api.dicebear.com/7.x/avataaars/svg?seed=${sUname}`,
       receiverUsername: rUname,
       type: type || "text",
       content,
       audioDuration: audioDuration || 0,
       reactions: [],
+      isRead: false,
       createdAt: saved.createdAt ? new Date(saved.createdAt).toISOString() : new Date().toISOString(),
     };
 
-    // ── STEP 2: Store in-memory for real-time SSE broadcast ──
     signalingStore.addMessage(newMessage as any);
 
-    // ── STEP 3: Dispatch mobile push notification before the serverless response ends ──
     const pushBody =
       type === "voice"
         ? "🎤 Sent you a voice message"
@@ -178,6 +181,7 @@ export async function POST(req: NextRequest) {
           })
         : undefined;
 
+    // Non-blocking fast push dispatch (max 800ms wait so sender gets instant response)
     await Promise.race([
       sendMobilePush({
         toUsername: rUname,
@@ -196,11 +200,42 @@ export async function POST(req: NextRequest) {
           type: type || "text",
           ...(messagePreview ? { messagePreview } : {}),
         },
-      }),
-      new Promise((resolve) => setTimeout(resolve, 2500)),
+      }).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 800)),
     ]);
 
     return NextResponse.json({ success: true, message: newMessage });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+// Mark incoming messages as read (✓✓ Read Receipts)
+export async function PATCH(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const myUsername = body?.myUsername?.toLowerCase()?.trim();
+    const partnerUsername = body?.partnerUsername?.toLowerCase()?.trim();
+
+    if (!myUsername || !partnerUsername) {
+      return NextResponse.json({ error: "myUsername and partnerUsername required" }, { status: 400 });
+    }
+
+    const dbRes = await connectToDatabase();
+    if (!dbRes.isConnected) {
+      return NextResponse.json({ updated: 0 });
+    }
+
+    const result = await Message.updateMany(
+      {
+        senderUsername: partnerUsername,
+        receiverUsername: myUsername,
+        isRead: false,
+      },
+      { $set: { isRead: true } }
+    );
+
+    return NextResponse.json({ success: true, updated: result.modifiedCount || 0 });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
