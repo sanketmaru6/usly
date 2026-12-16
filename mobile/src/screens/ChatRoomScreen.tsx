@@ -3,6 +3,7 @@ import {
   Alert,
   FlatList,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -114,9 +115,24 @@ export default function ChatRoomScreen({
   const [recordStartMs, setRecordStartMs] = useState<number>(0);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const playerRef = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
   const invertedMessages = React.useMemo(() => [...messages].reverse(), [messages]);
+
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
+      setKeyboardHeight(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isRecording) return;
@@ -148,13 +164,12 @@ export default function ChatRoomScreen({
     }
   };
 
-  const handleSendText = async () => {
+  const handleSendText = () => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    if (await sendMessage("text", trimmed)) {
-      setText("");
-      setShowStickers(false);
-    }
+    setText("");
+    setShowStickers(false);
+    void sendMessage("text", trimmed);
   };
 
   const handlePickImage = async () => {
@@ -248,18 +263,16 @@ export default function ChatRoomScreen({
 
   const handleForward = async (receiver: UserContact) => {
     if (!forwardMessage || forwardingTo) return;
-    setForwardingTo(receiver.username);
+    const msgToForward = forwardMessage;
+    setForwardMessage(null);
+    setForwardingTo(null);
     try {
-      await onForwardMessage(forwardMessage, receiver);
-      setForwardMessage(null);
-      Alert.alert("Message forwarded", `Sent to ${receiver.name}.`);
+      await onForwardMessage(msgToForward, receiver);
     } catch (error) {
       Alert.alert(
         "Forward failed",
         error instanceof Error ? error.message : "Please try again."
       );
-    } finally {
-      setForwardingTo(null);
     }
   };
 
@@ -349,7 +362,7 @@ export default function ChatRoomScreen({
                   : { color: "#A1A1AA" },
               ]}
             >
-              {item.failed ? "!" : item.pending ? "🕒" : item.isRead ? "✓✓" : "✓"}
+              {item.failed ? "!" : item.pending ? "·" : item.isRead ? "✓✓" : "✓"}
             </Text>
           )}
         </View>
@@ -396,7 +409,13 @@ export default function ChatRoomScreen({
 
   return (
     <KeyboardAvoidingView
-      style={[styles.root, { backgroundColor: theme.chatBg }]}
+      style={[
+        styles.root,
+        { backgroundColor: theme.chatBg },
+        Platform.OS === "android" && keyboardHeight > 0
+          ? { paddingBottom: keyboardHeight }
+          : null,
+      ]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       {/* Top Bar */}
