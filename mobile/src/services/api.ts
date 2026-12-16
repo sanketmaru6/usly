@@ -9,13 +9,13 @@ import {
 async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
   const method = (init?.method || "GET").toUpperCase();
-  const controller = new AbortController();
-  const timeoutMs = method === "GET" ? 15000 : 30000;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const useAbort = method === "GET";
+  const controller = useAbort ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), 15000) : null;
   try {
     const res = await fetch(url, {
       ...init,
-      signal: controller.signal,
+      ...(controller ? { signal: controller.signal } : {}),
       headers: {
         "Content-Type": "application/json",
         ...(init?.headers || {}),
@@ -32,7 +32,7 @@ async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
     }
     throw error;
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
   }
 }
 
@@ -119,7 +119,7 @@ export const uslyApi = {
     const me = encodeURIComponent(myUsername);
     const partner = encodeURIComponent(partnerUsername);
     const sinceParam = since ? `&since=${encodeURIComponent(since)}` : "";
-    return apiFetch<{ messages: MessageItem[] }>(
+    return apiFetch<{ messages: MessageItem[]; readUpTo?: string | null }>(
       `/api/messages?myUsername=${me}&partnerUsername=${partner}${sinceParam}`
     );
   },
@@ -135,14 +135,27 @@ export const uslyApi = {
     audioDuration?: number;
     isForwarded?: boolean;
   }) {
-    return apiFetch<{
-      success: boolean;
-      message: MessageItem;
-      messages?: MessageItem[];
-    }>("/api/messages", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    const post = () =>
+      apiFetch<{
+        success: boolean;
+        message: MessageItem;
+        messages?: MessageItem[];
+      }>("/api/messages", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+    try {
+      return await post();
+    } catch (err: any) {
+      const msg = String(err?.message || "");
+      // Retry once silently on transient OkHttp/network socket cancellation
+      if (/cancel|network|timeout|aborted|reset/i.test(msg)) {
+        await new Promise((r) => setTimeout(r, 400));
+        return await post();
+      }
+      throw err;
+    }
   },
 
   async reactToMessage(messageId: string, user: string, emoji: string) {

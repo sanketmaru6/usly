@@ -25,6 +25,7 @@ export async function GET(req: NextRequest) {
   }
 
   const allMessagesMap = new Map<string, any>();
+  let readUpTo: string | null = null;
 
   // ── PRIMARY SOURCE: Indexed MongoDB Query (exact lowercase, no $regex scan) ──
   try {
@@ -40,11 +41,25 @@ export async function GET(req: NextRequest) {
         query.createdAt = { $gt: sinceDate };
       }
 
-      const messages = await Message.find(query)
-        .sort({ createdAt: -1 })
-        .limit(sinceDate ? 200 : 80)
-        .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration reactions isRead isForwarded createdAt")
-        .lean();
+      const [messages, latestRead] = await Promise.all([
+        Message.find(query)
+          .sort({ createdAt: -1 })
+          .limit(sinceDate ? 200 : 40)
+          .select("senderUsername senderName senderAvatar receiverUsername receiverId type content audioDuration reactions isRead isForwarded createdAt")
+          .lean(),
+        Message.findOne({
+          senderUsername: myUsername,
+          receiverUsername: partnerUsername,
+          isRead: true,
+        })
+          .sort({ createdAt: -1 })
+          .select("createdAt")
+          .lean(),
+      ]);
+
+      if (latestRead?.createdAt) {
+        readUpTo = new Date(latestRead.createdAt).toISOString();
+      }
 
       for (const m of messages) {
         const id = m._id.toString();
@@ -94,7 +109,7 @@ export async function GET(req: NextRequest) {
     (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   );
 
-  return NextResponse.json({ messages: sortedList });
+  return NextResponse.json({ messages: sortedList, readUpTo });
 }
 
 export async function POST(req: NextRequest) {
@@ -234,7 +249,7 @@ export async function POST(req: NextRequest) {
           }).catch(() => {})
         )
       ),
-      new Promise((resolve) => setTimeout(resolve, 400)),
+      new Promise((resolve) => setTimeout(resolve, 100)),
     ]);
 
     return NextResponse.json({
@@ -272,7 +287,14 @@ export async function PATCH(req: NextRequest) {
       { $set: { isRead: true } }
     );
 
-    return NextResponse.json({ success: true, updated: result.modifiedCount || 0 });
+    const readUpTo = new Date().toISOString();
+    signalingEmitter.emit("messages_read:" + partnerUsername, {
+      type: "messages_read",
+      by: myUsername,
+      readUpTo,
+    });
+
+    return NextResponse.json({ success: true, updated: result.modifiedCount || 0, readUpTo });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

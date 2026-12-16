@@ -253,6 +253,45 @@ export default function App() {
     [profile?.username]
   );
 
+  const applyReadReceipt = useCallback(
+    (partnerUsername: string, readUpTo?: string | null) => {
+      if (!profile?.username || !readUpTo) return;
+      const partnerKey = partnerUsername.toLowerCase();
+      const readMs = new Date(readUpTo).getTime();
+      if (Number.isNaN(readMs)) return;
+
+      const currentThread = threadsRef.current[partnerKey];
+      if (!currentThread || currentThread.length === 0) return;
+
+      let changed = false;
+      const updated = currentThread.map((m) => {
+        if (
+          !m.isRead &&
+          !m.id.startsWith("opt_") &&
+          m.senderUsername.toLowerCase() === profile.username.toLowerCase() &&
+          new Date(m.createdAt).getTime() <= readMs
+        ) {
+          changed = true;
+          return { ...m, isRead: true };
+        }
+        return m;
+      });
+      if (!changed) return;
+
+      threadsRef.current[partnerKey] = updated;
+      void AsyncStorage.setItem(
+        getMessageCacheKey(profile.username, partnerKey),
+        JSON.stringify(updated)
+      ).catch(() => {});
+
+      if (activePartnerRef.current?.username.toLowerCase() === partnerKey) {
+        messagesRef.current = updated;
+        setMessages(updated);
+      }
+    },
+    [profile?.username]
+  );
+
   const syncThread = useCallback(
     async (partnerUsername: string, incremental = false) => {
       if (!profile?.username) return;
@@ -305,6 +344,10 @@ export default function App() {
           }
         }
 
+        if (res.readUpTo) {
+          applyReadReceipt(partnerKey, res.readUpTo);
+        }
+
         const staleBefore = Date.now() - PENDING_MESSAGE_TIMEOUT_MS;
         const stalePending = (threadsRef.current[partnerKey] || [])
           .filter((message) => message.id.startsWith("opt_") && message.pending)
@@ -321,7 +364,7 @@ export default function App() {
         console.warn("Thread sync error:", err);
       }
     },
-    [profile?.username, upsertConversationPreview, upsertThreadMessages]
+    [profile?.username, applyReadReceipt, upsertConversationPreview, upsertThreadMessages]
   );
 
   // Warm cached threads & initial sync for conversations (incremental if already cached)
@@ -536,6 +579,8 @@ export default function App() {
               return { ...m, reactions: nextReactions };
             })
           );
+        } else if (evt.type === "messages_read" && evt.by && evt.readUpTo) {
+          applyReadReceipt(String(evt.by), String(evt.readUpTo));
         } else if (evt.type === "new_request" || evt.type === "request_accepted") {
           void refreshHubData();
         }
@@ -544,9 +589,9 @@ export default function App() {
     );
 
     return () => unsub();
-  }, [profile?.username, refreshHubData, upsertConversationPreview, upsertThreadMessages]);
+  }, [profile?.username, applyReadReceipt, refreshHubData, upsertConversationPreview, upsertThreadMessages]);
 
-  // Lightweight incremental sync for the open chat (guarantees fast receive even if SSE stalls)
+  // Lightweight incremental sync for the open chat (guarantees fast receive + live ✓✓ even if SSE stalls)
   useEffect(() => {
     if (!profile?.username || !activePartner?.username) return;
     let cancelled = false;
@@ -559,7 +604,7 @@ export default function App() {
       } finally {
         inFlight = false;
       }
-    }, 2000);
+    }, 1500);
     return () => {
       cancelled = true;
       clearInterval(timer);

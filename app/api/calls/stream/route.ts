@@ -52,12 +52,14 @@ export async function GET(req: NextRequest) {
 
       const onMessage = (msg: any) => emitMessageOnce(msg);
       const onMessageReaction = (reaction: any) => sendEvent("message_reaction", reaction);
+      const onMessagesRead = (payload: any) => sendEvent("messages_read", payload);
       const onRequest = (reqData: any) => sendEvent("request", reqData);
 
       if (username) {
         signalingEmitter.on("message:" + username, onMessage);
         signalingEmitter.on("message_sent:" + username, onMessage);
         signalingEmitter.on("message_reaction:" + username, onMessageReaction);
+        signalingEmitter.on("messages_read:" + username, onMessagesRead);
         signalingEmitter.on("request:" + username, onRequest);
         signalingEmitter.on("request_update:" + username, onRequest);
       }
@@ -121,6 +123,7 @@ export async function GET(req: NextRequest) {
           signalingEmitter.off("message:" + username, onMessage);
           signalingEmitter.off("message_sent:" + username, onMessage);
           signalingEmitter.off("message_reaction:" + username, onMessageReaction);
+          signalingEmitter.off("messages_read:" + username, onMessagesRead);
           signalingEmitter.off("request:" + username, onRequest);
           signalingEmitter.off("request_update:" + username, onRequest);
         }
